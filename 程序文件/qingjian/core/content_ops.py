@@ -12,9 +12,9 @@ from pathlib import Path
 
 from .common import (CancelledError, ensure_cancel, expand_inputs, make_result,
                      notify, unique_path, write_report_book)
+from .office_specs import CONTENT_EXTENSIONS as EXTENSIONS
 
 
-EXTENSIONS = {".docx", ".pdf", ".xlsx", ".xlsm", ".csv", ".tsv", ".txt", ".md", ".html", ".htm", ".xhtml"}
 _CELL_CHUNK = 30000
 
 
@@ -134,34 +134,47 @@ def _docx_units(path, options, tables, notices):
             yield from walk(definition.element, header, f"第{section_number}节{name}")
 
 
-def _pdf_units(path, options, tables, notices):
+def _pdf_units(path, options, tables, notices, cancel=None):
     import pdfplumber
     from pdfminer.pdfdocument import PDFPasswordIncorrect
 
     try:
         with pdfplumber.open(path, password=options.get("password") or None) as document:
-            empty, scanned = [], []
+            use_ocr = bool(options.get("use_ocr", False))
+            ocr_unavailable = False
             table_number = 0
             for page_number, page in enumerate(document.pages, 1):
+                ensure_cancel(cancel)
                 text = page.extract_text() or ""
+                if not text.strip():
+                    message = "未提取到可检索文字。"
+                    if page.images:
+                        status = "OCR 不可用，未检索本页。" if ocr_unavailable else "未启用 OCR，未检索本页。"
+                        if use_ocr and not ocr_unavailable:
+                            from .ocr_engine import OcrUnavailableError, ocr_pdf_page
+                            ensure_cancel(cancel)
+                            try:
+                                text = ocr_pdf_page(path, page_number - 1, password=options.get("password") or "",
+                                                    cancel=cancel)
+                                status = "已通过 OCR 识别，请复核。" if text.strip() else "OCR 未识别到文字。"
+                            except CancelledError:
+                                raise
+                            except OcrUnavailableError as exc:
+                                ocr_unavailable = True
+                                status = f"离线 OCR 未执行：{exc}"
+                            except Exception as exc:
+                                status = f"OCR 识别失败：{exc}"
+                        message = f"疑似扫描页，{status}"
+                    if notices is not None:
+                        notices.append(f"{path.name} 第{page_number}页{message}")
                 if text.strip():
                     yield f"第{page_number}页", text
-                elif page.images:
-                    scanned.append(page_number)
-                else:
-                    empty.append(page_number)
                 if tables is not None:
                     for rows in page.extract_tables():
                         table_number += 1
                         tables.append((f"第{page_number}页", table_number,
                                        [[_value(cell) for cell in row] for row in rows]))
                 page.close()
-            if scanned:
-                pages = "、".join(map(str, scanned[:50])) + ("等" if len(scanned) > 50 else "")
-                notices.append(f"{path.name} 第{pages}页疑似扫描页，已跳过文字识别；本工具不执行 OCR。")
-            if empty:
-                pages = "、".join(map(str, empty[:50])) + ("等" if len(empty) > 50 else "")
-                notices.append(f"{path.name} 第{pages}页未提取到可检索文字。")
     except PDFPasswordIncorrect as exc:
         raise ValueError("PDF 已加密，请填写正确的打开密码；未读取正文。") from exc
     except (CancelledError, GeneratorExit):
@@ -174,14 +187,27 @@ def _pdf_units(path, options, tables, notices):
         raise ValueError(f"无法读取 PDF：{exc}") from exc
 
 
-def _xlsx_units(path, options, tables, notices):
+def _xlsx_units(path, options, tables, notices, cancel=None):
     from openpyxl import load_workbook
 
+    mode = options.get("excel_value_mode", "cached")
+    if mode not in ("cached", "formula"):
+        raise ValueError("Excel 检索方式必须为缓存值（cached）或公式原文（formula）。")
+    ensure_cancel(cancel)
     _zip_check(path)
-    workbook = load_workbook(path, read_only=True, data_only=False, keep_links=False)
+    workbook = load_workbook(path, read_only=True, data_only=mode == "cached", keep_links=False)
     try:
-        for sheet in workbook.worksheets:
+        sheets = workbook.worksheets
+        if not options.get("include_hidden_sheets", False):
+            visible = [sheet for sheet in sheets if getattr(sheet, "sheet_state", "visible") == "visible"]
+            if notices is not None and len(visible) < len(sheets):
+                notices.append(f"{path.name} 已跳过 {len(sheets) - len(visible)} 个隐藏工作表。")
+            sheets = visible
+        for sheet in sheets:
+            ensure_cancel(cancel)
             for row_number, row in enumerate(sheet.iter_rows(values_only=True), 1):
+                if row_number % 64 == 0:
+                    ensure_cancel(cancel)
                 values = [_value(value) for value in row]
                 text = "\t".join(values)
                 if text.strip():
@@ -261,7 +287,7 @@ def _html_units(path, options, tables, notices):
     yield from walk(root)
 
 
-def _iter_units(path: Path, options: dict, tables=None, notices=None):
+def _iter_units(path: Path, options: dict, tables=None, notices=None, cancel=None):
     path = Path(path)
     notes = notices if notices is not None else []
     if path.is_symlink() or not path.is_file():
@@ -270,9 +296,9 @@ def _iter_units(path: Path, options: dict, tables=None, notices=None):
     if extension == ".docx":
         yield from _docx_units(path, options, tables, notes)
     elif extension == ".pdf":
-        yield from _pdf_units(path, options, tables, notes)
+        yield from _pdf_units(path, options, tables, notes, cancel)
     elif extension in {".xlsx", ".xlsm"}:
-        yield from _xlsx_units(path, options, tables, notes)
+        yield from _xlsx_units(path, options, tables, notes, cancel)
     elif extension in {".csv", ".tsv"}:
         reader = csv.reader(io.StringIO(_text_file(path, notes), newline=""), delimiter="\t" if extension == ".tsv" else ",")
         for record, row in enumerate(reader, 1):
@@ -289,9 +315,9 @@ def _iter_units(path: Path, options: dict, tables=None, notices=None):
         raise ValueError(f"不支持检索该文件格式：{extension or '无扩展名'}")
 
 
-def iter_text_units(path: Path, options: dict):
+def iter_text_units(path: Path, options: dict, *, notices=None, cancel=None):
     """Yield (human-readable source position, original extracted text)."""
-    yield from _iter_units(Path(path), options)
+    yield from _iter_units(Path(path), options, notices=notices, cancel=cancel)
 
 
 def _context_rows(prefix: list, text: str, position_index: int):
@@ -325,7 +351,7 @@ def _search(sources, folder, options, progress, cancel):
         ensure_cancel(cancel)
         hits = 0
         try:
-            with contextlib.closing(_iter_units(path, options, notices=warnings)) as units:
+            with contextlib.closing(_iter_units(path, options, notices=warnings, cancel=cancel)) as units:
                 for position, text in units:
                     ensure_cancel(cancel)
                     haystack = text if sensitive else text.casefold()
@@ -403,7 +429,7 @@ def _extract(sources, folder, options, progress, cancel):
         ensure_cancel(cancel)
         found, tables, file_hits = set(), ([] if include_tables else None), 0
         try:
-            with contextlib.closing(_iter_units(path, options, tables=tables, notices=warnings)) as units:
+            with contextlib.closing(_iter_units(path, options, tables=tables, notices=warnings, cancel=cancel)) as units:
                 for position, text in units:
                     ensure_cancel(cancel)
                     for name, expression in fields:

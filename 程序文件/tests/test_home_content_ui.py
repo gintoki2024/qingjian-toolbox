@@ -16,7 +16,6 @@ from PySide6.QtWidgets import QApplication
 
 from qingjian.home_content import ContentSnapshot, QuoteItem
 from qingjian.home_content_ui import HomeContentSettingsDialog, PersonalHomePanel, read_display_image
-from qingjian.notebook_store import NotebookStore
 from qingjian.theme import STYLE
 
 
@@ -32,6 +31,10 @@ class HomeContentUITests(unittest.TestCase):
         self.panel = PersonalHomePanel(self.root / "home_content.json")
         self.panel.resize(460, 300)
         self.panel.show()
+        self.pump()
+        self.assertTrue(self.panel.collapsed)
+        self.assertFalse(self.panel.empty.isVisible())
+        self.panel.collapse_button.click()
         self.pump()
 
     def tearDown(self):
@@ -71,21 +74,21 @@ class HomeContentUITests(unittest.TestCase):
         self.pump()
         return folder
 
-    def test_default_is_compact_and_has_only_one_material_hint(self):
+    def test_expanding_empty_panel_shows_only_one_material_hint(self):
         self.assertLessEqual(self.panel.sizeHint().height(), 285)
-        self.assertFalse(self.panel.empty.isVisible())
+        self.assertTrue(self.panel.empty.isVisible())
         self.assertFalse(self.panel.image_view.isVisible())
         self.assertFalse(self.panel.quote_box.isVisible())
-        self.assertTrue(self.panel.reminders.isVisible())
+        self.assertEqual(tuple(self.panel.mode_buttons), ("images", "quotes"))
         self.assertFalse(self.panel.image_timer.isActive())
 
     def test_content_buttons_select_exactly_one_large_pane_and_remember_choice(self):
         self.load_materials()
         self.assertFalse(self.panel.image_view.image.isNull())
-        for mode, view in (("images", self.panel.image_view), ("quotes", self.panel.quote_box), ("reminders", self.panel.reminders)):
+        for mode, view in (("images", self.panel.image_view), ("quotes", self.panel.quote_box)):
             QTest.mouseClick(self.panel.mode_buttons[mode], Qt.LeftButton)
             self.pump()
-            panes = [self.panel.image_view, self.panel.quote_box, self.panel.reminders]
+            panes = [self.panel.image_view, self.panel.quote_box]
             self.assertEqual([pane for pane in panes if pane.isVisible()], [view])
             self.assertGreaterEqual(view.height(), 190)
             self.assertEqual(self.panel.settings["display_mode"], mode)
@@ -100,10 +103,9 @@ class HomeContentUITests(unittest.TestCase):
         self.load_materials()
         self.assertTrue(self.panel.image_timer.isActive())
         self.assertFalse(self.panel.quote_timer.isActive())
-        self.assertFalse(self.panel.reminder_timer.isActive())
         self.panel.hide()
         self.pump()
-        for timer in (self.panel.image_timer, self.panel.quote_timer, self.panel.reminder_timer):
+        for timer in (self.panel.image_timer, self.panel.quote_timer):
             self.assertFalse(timer.isActive())
         index = self.panel.image_rotation.index
         self.panel._step_image(1, automatic=True)
@@ -261,10 +263,14 @@ class HomeContentUITests(unittest.TestCase):
         self.panel.apply_settings({"folder": str(folder), "display_mode": "images"})
         self.wait_until(lambda: not self.panel._jobs)
         self.assertIn("无法访问", self.panel.notice.text())
+        self.assertFalse(self.panel.image_view.isVisible())
+        self.assertFalse(self.panel.empty.isVisible())
+        self.assertTrue(self.panel.retry_button.isVisible())
         folder.mkdir()
         (folder / "broken.png").write_bytes(b"not an image")
-        self.panel.refresh_content()
+        self.panel.retry_button.click()
         self.wait_until(lambda: len(self.panel.snapshot.images) == 1 and not self.panel._jobs)
+        self.assertFalse(self.panel.retry_button.isVisible())
         self.assertTrue(self.panel.image_view.image.isNull())
         self.assertTrue(self.panel.image_view.message)
 
@@ -286,20 +292,27 @@ class HomeContentUITests(unittest.TestCase):
         self.assertTrue(image.isNull())
         self.assertIn("32 MB", error)
 
-    def test_reminder_button_and_preview_leave_notebook_unchanged(self):
-        store = NotebookStore()
-        store.upsert_task({"title": "虚构示例", "date": "2000-01-01", "remind_at": "2000-01-01T09:00:00"})
-        revision = store.revision
-        self.panel.set_notebook_store(store)
-        self.assertEqual(store.revision, revision)
-        self.assertFalse(store.pending_alerts)
-        received = []
-        self.panel.notebook_requested.connect(lambda: received.append(True))
-        QTest.mouseClick(self.panel.notebook_button, Qt.LeftButton)
-        self.assertEqual(received, [True])
-        with patch.object(store, "collect_due", side_effect=AssertionError("consumed reminder")):
-            self.panel.refresh_reminders()
-        self.assertEqual(store.revision, revision)
+    def test_collapsing_stops_each_timer_and_restores_selected_material(self):
+        self.load_materials()
+        for mode, pane, timer, rotation in (
+            ("images", self.panel.image_view, self.panel.image_timer, self.panel.image_rotation),
+            ("quotes", self.panel.quote_box, self.panel.quote_timer, self.panel.quote_rotation),
+        ):
+            self.panel.select_mode(mode)
+            timer.timeout.emit()
+            current = rotation.current
+            self.assertTrue(timer.isActive())
+            self.panel.collapse_button.click()
+            self.assertTrue(self.panel.collapsed)
+            self.assertTrue(pane.isHidden())
+            self.assertFalse(self.panel.image_timer.isActive())
+            self.assertFalse(self.panel.quote_timer.isActive())
+            timer.timeout.emit()
+            self.panel.collapse_button.click()
+            self.assertFalse(self.panel.collapsed)
+            self.assertTrue(pane.isVisible())
+            self.assertEqual(rotation.current, current)
+            self.assertTrue(timer.isActive())
 
     def test_settings_cancel_is_draft_and_empty_selected_mode_has_one_hint(self):
         before = self.panel.settings
@@ -310,8 +323,6 @@ class HomeContentUITests(unittest.TestCase):
         dialog.deleteLater()
         self.panel.select_mode("quotes")
         self.assertTrue(self.panel.empty.isVisible())
-        self.assertFalse(self.panel.reminders.isVisible())
-        self.assertFalse(self.panel.reminder_timer.isActive())
 
     def test_long_quote_can_scroll_and_narrow_width_has_no_horizontal_bar(self):
         self.load_materials()
@@ -335,15 +346,15 @@ class HomeContentUITests(unittest.TestCase):
         self.assertEqual(self.panel.image_rotation.index, index)
         self.assertTrue(self.panel.quote_timer.isActive())
         self.assertFalse(self.panel.image_timer.isActive())
-        self.panel.select_mode("reminders")
-        self.assertTrue(self.panel.reminder_timer.isActive())
+        self.panel.select_mode("images")
+        self.assertTrue(self.panel.image_timer.isActive())
         self.assertFalse(self.panel.quote_timer.isActive())
 
     def test_failed_mode_save_restores_visible_page_and_selected_button(self):
         with patch.object(self.panel.store, "update", side_effect=OSError("只读测试")):
-            QTest.mouseClick(self.panel.mode_buttons["images"], Qt.LeftButton)
-        self.assertTrue(self.panel.reminders.isVisible())
-        self.assertTrue(self.panel.mode_buttons["reminders"].isChecked())
+            QTest.mouseClick(self.panel.mode_buttons["quotes"], Qt.LeftButton)
+        self.assertTrue(self.panel.empty.isVisible())
+        self.assertTrue(self.panel.mode_buttons["images"].isChecked())
         self.assertIn("只读", self.panel.notice.text())
 
 

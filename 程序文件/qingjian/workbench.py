@@ -5,19 +5,22 @@ opens an existing tool; no document is read or processed by the workbench.
 """
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractButton, QButtonGroup, QDialog, QDialogButtonBox, QFrame,
-    QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea,
-    QSizePolicy, QVBoxLayout, QWidget,
+    QListWidget, QListWidgetItem, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+    QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from .catalog import EXCEL_TYPES, IMAGE_TYPES, TEXT_TYPES
 from .home_content_ui import PersonalHomePanel
+from .platform_support import shortcut_text
+from .theme import build_workbench_stylesheet
+from .profile import DEFAULT_PINNED_TOOLS, MAX_PINNED_TOOLS, display_safe_folder, normalized_pins
 
 
 SCENES = [
@@ -80,71 +83,7 @@ for _group in TOOL_GROUPS:
         TOOL_BY_MODE[_mode]["group_title"] = _group["title"]
 
 
-WORKBENCH_STYLE = """
-QWidget#wbPage, QWidget#wbCanvas, QScrollArea#wbScroll { background: transparent; border: none; }
-QLabel#wbEyebrow { color: #5c50e6; font-size: 12px; font-weight: 600; }
-QLabel#wbTitle { color: #1f273d; font-size: 29px; font-weight: 700; }
-QLabel#wbSubtitle { color: #768095; font-size: 13px; }
-QLabel#wbSection { color: #2d374e; font-size: 16px; font-weight: 600; }
-QLabel#wbSmall { color: #828c9f; font-size: 11px; }
-QFrame#wbQuickBar { background: #ffffff; border: 1px solid #e2e6f0; border-radius: 16px; }
-QFrame#wbQuickBar[dragActive="true"] { background: #efedff; border-color: #8b80ed; }
-QAbstractButton#wbTaskCard {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #ffffff, stop:1 #fcfdff);
-    border: 1px solid #e1e5ef; border-radius: 18px;
-}
-QAbstractButton#wbTaskCard:hover {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #ffffff, stop:1 #f7f5ff);
-    border-color: #c7bff4;
-}
-QAbstractButton#wbTaskCard:focus { border: 2px solid #a39af0; }
-QAbstractButton#wbTaskCard:pressed { background: #f1eeff; border-color: #b5acf0; }
-QAbstractButton#wbTaskCard[compact="true"] { border-radius: 14px; }
-QLabel#wbCardTitle { color: #2c364e; font-size: 15px; font-weight: 600; }
-QLabel#wbCardText { color: #747f95; font-size: 12px; }
-QLabel#wbTag {
-    color: #7d869c; background: #f3f4fa; border-radius: 7px;
-    padding: 2px 7px; font-size: 10px; font-weight: 600;
-}
-QLabel#wbArrow { color: #a7b0c2; font-size: 18px; }
-QPushButton#wbAdd { background: #6358e6; color: #ffffff; border: 1px solid #6358e6; border-radius: 12px; padding: 8px 16px; }
-QPushButton#wbAdd:hover { background: #5246d8; }
-QPushButton#wbLink { border: none; background: transparent; color: #5c50e6; font-size: 12px; font-weight: 600; padding: 4px 0px; }
-QPushButton#wbLink:hover { color: #4337c9; }
-QPushButton#wbFilter {
-    background: #ffffff; border: 1px solid #e2e6f0; color: #727c92;
-    padding: 6px 12px; border-radius: 14px;
-}
-QPushButton#wbFilter:hover { background: #f7f6ff; border-color: #d0caf6; color: #564add; }
-QPushButton#wbFilter:checked {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #ece9ff, stop:1 #f3f1ff);
-    color: #584ce4; border-color: #cfc7fc; font-weight: 600;
-}
-QFrame#wbSummary { background: #ffffff; border: 1px solid #e2e6f0; border-radius: 16px; }
-QPushButton#wbRow { text-align: left; background: #fafbfe; color: #55607a; border: 1px solid #eaecf4; padding: 9px 12px; border-radius: 11px; }
-QPushButton#wbRow:hover { background: #efedff; color: #5c50e6; border-color: #dcd6fa; }
-QLabel#wbEmpty { color: #8c96a8; font-size: 12px; padding: 10px 0px; }
-QLineEdit#wbSearch {
-    padding: 11px 16px; border: 1px solid #dfe4ee; border-radius: 20px; background: #ffffff;
-}
-QLineEdit#wbSearch:hover { border-color: #c8d0e0; }
-QLineEdit#wbSearch:focus { border-color: #938be8; background: #ffffff; }
-QFrame#wbFacts { border: 1px solid #e4e8f1; background: #f6f7fb; border-radius: 12px; }
-QLabel#wbFact { color: #788297; font-size: 11px; padding: 3px 0px; }
-QPushButton#wbGroupCard {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #ffffff, stop:1 #fcfdff);
-    border: 1px solid #dae0eb; border-radius: 18px; text-align: left;
-}
-QPushButton#wbGroupCard:hover {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #ffffff, stop:1 #f7f6ff);
-    border-color: #c6bef0;
-}
-QPushButton#wbGroupCard:focus { border: 2px solid #a89ee6; }
-QPushButton#wbGroupCard:pressed { background: #f0edfb; }
-QLabel#wbGroupTitle { color: #2e3952; font-size: 14px; font-weight: 600; }
-QLabel#wbGroupText { color: #778195; font-size: 11px; }
-QLabel#wbNoResults { color: #808ca0; padding: 30px 10px; font-size: 13px; }
-"""
+WORKBENCH_STYLE = build_workbench_stylesheet("light")
 
 
 def _label(text: str, name: str, *, wrap=False) -> QLabel:
@@ -319,7 +258,7 @@ class _ScrollPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("wbPage")
-        self.setStyleSheet(WORKBENCH_STYLE)
+        # Styles are inherited from the unified application stylesheet (light/dark).
         self.setMinimumWidth(0)
         outside = QVBoxLayout(self)
         outside.setContentsMargins(28, 25, 26, 20)
@@ -387,126 +326,277 @@ class _DropBar(QFrame):
             event.ignore()
 
 
-class GroupCard(QPushButton):
-    """Compact, line-bordered group entry, with a readable description."""
+def _quick_item(key):
+    return SCENE_BY_ID.get(key) or TOOL_ITEMS[key]
 
-    def __init__(self, group, description, glyph, accent, parent=None):
-        super().__init__(parent)
-        self._description = description
-        self._short_description = {
-            "doc": "公文 · 脱敏 · 模板", "table": "对账 · 清洗 · 核查",
-            "media": "裁剪 · 合图 · 整理", "file": "归档 · 命名 · 检索",
-            "flow": "多步骤批量处理",
-        }[group["id"]]
-        self.setObjectName("wbGroupCard")
-        self.setAccessibleName(group["title"])
-        self.setToolTip(description + f" · {len(group['modes'])} 个工具")
+
+class QuickToolCard(QPushButton):
+    def __init__(self, key):
+        super().__init__()
+        item = _quick_item(key)
+        self.setObjectName("wbQuickCard")
+        self.setAccessibleName(item["title"])
+        self.setToolTip(item["description"])
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setAutoDefault(False)
-        self.setMinimumWidth(0)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.body = QHBoxLayout(self)
-        self.body.setContentsMargins(13, 9, 13, 9)
-        self.body.setSpacing(12)
-        self.mark = _label(glyph, "wbGroupGlyph")
-        self.mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.mark.setFixedSize(34, 34)
-        tint = QColor(accent)
-        tint.setAlpha(28)
-        self.mark.setStyleSheet(f"color: {accent}; background: rgba({tint.red()}, {tint.green()}, {tint.blue()}, {tint.alpha()}); "
-                                "border: none; border-radius: 11px; font-size: 16px; font-weight: 600;")
-        self.body.addWidget(self.mark)
-        words = QVBoxLayout()
-        words.setSpacing(3)
-        self.title_label = _label(group["title"], "wbGroupTitle")
-        self.title_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.description_label = _label(description, "wbGroupText")
-        self.description_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        words.addWidget(self.title_label)
-        words.addWidget(self.description_label)
-        self.body.addLayout(words, 1)
-        arrow = _label("›", "wbArrow")
-        self.body.addWidget(arrow)
-        for child in self.findChildren(QLabel):
-            child.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self._compact = None
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        layout = QGridLayout(self)
+        layout.setSpacing(5)
+        badge = _label(item["glyph"], "wbBadge")
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        badge.setFixedSize(30, 30)
+        color = {"doc": "#6554bc", "table": "#167662", "media": "#356fa9",
+                 "file": "#99602b", "flow": "#935593"}[TOOL_ITEMS[item["mode"]]["group"]]
+        color = item.get("accent", color)
+        badge.setStyleSheet(f"color: {color}; background: {item.get('tint', '#eaf1fa')}; border-radius: 9px; font-weight: bold;")
+        self.title_label = _label(item["title"], "wbGroupTitle")
+        self.description_label = _label(item["description"].split("，")[0].rstrip("。"), "wbGroupText")
+        self.arrow = _label("↗", "wbHeroSub")
+        layout.addWidget(badge, 0, 0, 2, 1)
+        layout.addWidget(self.title_label, 0, 1)
+        layout.addWidget(self.arrow, 0, 2)
+        layout.addWidget(self.description_label, 1, 1, 1, 2)
+        layout.setColumnStretch(1, 1)
+        for label in self.findChildren(QLabel):
+            label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.set_compact(False)
 
     def set_compact(self, compact):
-        compact = bool(compact)
-        if self._compact == compact:
-            return
-        self._compact = compact
-        self.setFixedHeight(54 if compact else 82)
-        self.body.setContentsMargins(9 if compact else 12, 7 if compact else 13, 9 if compact else 12, 7 if compact else 13)
-        self.body.setSpacing(8 if compact else 12)
-        self.mark.setFixedSize(30 if compact else 36, 30 if compact else 36)
-        self.description_label.setText(self._short_description if compact else self._description)
+        self.setFixedHeight(56 if compact else 86)
+        self.layout().setContentsMargins(*((6, 6, 6, 6) if compact else (14, 12, 12, 12)))
+        self.title_label.setStyleSheet("font-size: 12px;" if compact else "")
+        self.title_label.setWordWrap(compact)
+        self.layout().addWidget(self.title_label, 0, 1, 2 if compact else 1, 1)
+        self.description_label.setVisible(not compact)
+        self.arrow.setVisible(not compact)
 
-    def minimumSizeHint(self):
-        return QSize(0, self.minimumHeight())
+
+class PinnedToolsDialog(QDialog):
+    def __init__(self, keys, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("自定义常用工具")
+        self.resize(360, 490)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(f"勾选 1–{MAX_PINNED_TOOLS} 项，按列表顺序显示"))
+        self.tools = QListWidget()
+        layout.addWidget(self.tools)
+        actions = QHBoxLayout()
+        actions.addWidget(_button("上移", lambda: self._move(-1)))
+        actions.addWidget(_button("下移", lambda: self._move(1)))
+        actions.addStretch()
+        actions.addWidget(_button("恢复默认", lambda: self._fill(DEFAULT_PINNED_TOOLS)))
+        layout.addLayout(actions)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        layout.addWidget(self.buttons)
+        self.tools.itemChanged.connect(self._validate)
+        self._fill(keys)
+
+    def _fill(self, keys):
+        self.tools.clear()
+        for key in dict.fromkeys([*keys, *SCENE_BY_ID, *TOOL_ITEMS]):
+            title = _quick_item(key)["title"]
+            if key in {"compare", "materials"}:
+                title += "（场景）"
+            row = QListWidgetItem(title)
+            row.setData(Qt.ItemDataRole.UserRole, key)
+            row.setCheckState(Qt.CheckState.Checked if key in keys else Qt.CheckState.Unchecked)
+            self.tools.addItem(row)
+        self.tools.setCurrentRow(0)
+        self._validate()
+
+    def _move(self, step):
+        index = self.tools.currentRow()
+        if index >= 0 and 0 <= index + step < self.tools.count():
+            self.tools.insertItem(index + step, self.tools.takeItem(index))
+            self.tools.setCurrentRow(index + step)
+
+    def selected_tools(self):
+        rows = (self.tools.item(i) for i in range(self.tools.count()))
+        return [row.data(Qt.ItemDataRole.UserRole) for row in rows if row.checkState() == Qt.CheckState.Checked]
+
+    def _validate(self):
+        valid = 1 <= len(self.selected_tools()) <= MAX_PINNED_TOOLS
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(valid)
 
 
 class HomePage(_ScrollPage):
-    """Grouped office tools above a single personal content pane."""
-    group_requested = Signal(str)
+    quick_tool_requested = Signal(str)
+    open_folder_requested = Signal(str)
+    history_requested = Signal()
+    toggle_compact_requested = Signal()
+    toggle_theme_requested = Signal()
+    pinned_changed = Signal(list)
+    show_history_changed = Signal(bool)
     catalog_requested = Signal()
+    search_requested = Signal()
     notebook_requested = Signal()
 
     def __init__(self, parent=None, *, settings_path=None):
         super().__init__(parent)
         self._compact = False
+        self.hero_frame = QFrame()
+        hero = QGridLayout(self.hero_frame)
+        hero.setContentsMargins(0, 0, 0, 0)
+        self.greeting = _label("", "wbHeroTitle")
+        self.subtitle = _label("", "wbHeroSub")
+        hero.addWidget(self.greeting, 0, 0)
+        hero.addWidget(self.subtitle, 1, 0)
+        hero.setColumnStretch(0, 1)
+        self.actions = QWidget()
+        controls = QHBoxLayout(self.actions)
+        controls.setContentsMargins(0, 0, 0, 0)
+        self.hero_search = _button(shortcut_text("搜索工具 · Ctrl+K"), self.search_requested.emit, "wbCapsule")
+        self.theme_button = _button("深色", self.toggle_theme_requested.emit, "wbCapsule")
+        self.compact_toggle_button = _button("贴边小窗", self.toggle_compact_requested.emit, "wbCapsule")
+        for button in (self.hero_search, self.theme_button, self.compact_toggle_button):
+            controls.addWidget(button)
+        hero.addWidget(self.actions, 0, 1, 2, 1)
+        self.content.addWidget(self.hero_frame)
+
+        self.customize_button = _button("自定义", self._customize)
+        self.catalog_button = _button(f"全部工具 {len(TOOL_ITEMS)} 项 →", self.catalog_requested.emit)
+        self.quick_section = self._section("常用工具", self.customize_button, self.catalog_button)
+        self.quick_grid = _AdaptiveGrid(breakpoints=(0, 0))
+        self.quick_grid.grid.setSpacing(10)
+        self.quick_section.layout().addWidget(self.quick_grid)
+        self.quick_cards = {}
+        self.set_pinned_tools(DEFAULT_PINNED_TOOLS)
+
+        self.history_toggle = _button("隐藏", self._toggle_history)
+        self.history_button = _button("全部记录 >", self.history_requested.emit)
+        self.history_section = self._section("最近处理", self.history_toggle, self.history_button)
+        self.rows = QVBoxLayout()
+        self.rows.setSpacing(4)
+        self.history_section.layout().addLayout(self.rows)
+        self._history = None
+        self.set_recent_history([])
         self.personal_panel = PersonalHomePanel(settings_path=settings_path)
         self.personal_panel.notebook_requested.connect(self.notebook_requested)
-        self.group_section = QWidget()
-        self.group_section.setMinimumWidth(0)
-        group_layout = QVBoxLayout(self.group_section)
-        group_layout.setContentsMargins(0, 0, 0, 0)
-        group_layout.setSpacing(10)
+        self.content.addWidget(self.personal_panel)
+        self.content.addStretch()
+        self.set_compact(False)
+
+    def _section(self, title, *buttons):
+        section = QWidget()
+        layout = QVBoxLayout(section)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
         heading = QHBoxLayout()
-        self.group_heading = _label("办公工具", "wbSection")
-        heading.addWidget(self.group_heading)
-        heading.addStretch()
-        self.catalog_button = _button("全部工具  →", self.catalog_requested.emit)
-        heading.addWidget(self.catalog_button)
-        group_layout.addLayout(heading)
-        self.group_grid = _AdaptiveGrid(breakpoints=(720, 1100), maximum_columns=3, stretch_last=True)
-        self.group_grid.grid.setSpacing(9)
-        descriptions = {
-            "doc": ("公文排版 · 内容脱敏 · 模板填充", "文", "#6558ba"),
-            "table": ("材料核查 · 表格对账 · 数据清洗", "表", "#328575"),
-            "media": ("PDF 整理 · 图片裁剪 · 压缩合图", "图", "#487fa6"),
-            "file": ("批量命名 · 文件归档 · 全文检索", "档", "#9b7438"),
-            "flow": ("保存常用步骤，一次完成多项处理", "流", "#82659c"),
-        }
-        self.group_cards = {}
-        for group in TOOL_GROUPS:
-            description, glyph, accent = descriptions[group["id"]]
-            item = GroupCard(group, description, glyph, accent)
-            item.clicked.connect(lambda checked=False, key=group["id"]: self.group_requested.emit(key))
-            self.group_cards[group["id"]] = item
-        self.group_grid.set_items(self.group_cards.values())
-        group_layout.addWidget(self.group_grid)
-        self.content.addWidget(self.group_section)
-        self.content.addWidget(self.personal_panel, 1)
+        heading.addWidget(_label(title, "wbSection"), 1)
+        for button in buttons:
+            heading.addWidget(button)
+        layout.addLayout(heading)
+        self.content.addWidget(section)
+        return section
+
+    def showEvent(self, event):
+        now = datetime.now()
+        period = "上午" if now.hour < 12 else "下午" if now.hour < 18 else "晚上"
+        self.greeting.setText(f"{period}好，今天要处理什么？")
+        self.subtitle.setText(f"{now:%m月%d日} 星期{'一二三四五六日'[now.weekday()]}    本地离线处理 · 原件保护")
+        super().showEvent(event)
+
+    def _customize(self):
+        dialog = PinnedToolsDialog(list(self.quick_cards), self)
+        if dialog.exec():
+            self.set_pinned_tools(dialog.selected_tools())
+            self.pinned_changed.emit(list(self.quick_cards))
+        dialog.deleteLater()
+
+    def set_pinned_tools(self, items):
+        keys = normalized_pins(items)
+        if keys == list(self.quick_cards):
+            return
+        for card in self.quick_cards.values():
+            card.deleteLater()
+        self.quick_cards = {}
+        for key in keys:
+            card = QuickToolCard(key)
+            card.set_compact(self._compact)
+            card.clicked.connect(lambda checked=False, tool=key: self.quick_tool_requested.emit(tool))
+            self.quick_cards[key] = card
+        self.quick_grid.set_items(self.quick_cards.values())
+
+    def _toggle_history(self):
+        self.set_recent_history(self._history, show_history=not self._show_history)
+        self.show_history_changed.emit(self._show_history)
+
+    def set_recent_history(self, history, *, show_history=True):
+        history = history[:4]
+        if self._history == history and self._show_history == show_history:
+            return
+        self._history, self._show_history = history, show_history
+        self.history_toggle.setText("隐藏" if show_history else "显示")
+        self._render_history()
+
+    def _render_history(self):
+        while self.rows.count():
+            old = self.rows.takeAt(0).widget()
+            old.hide()
+            old.deleteLater()
+        if not self._show_history:
+            return
+        if not self._history:
+            self.rows.addWidget(_label("暂无处理记录，完成任务后可在这里打开结果目录。", "wbHeroSub", wrap=True))
+        for entry in self._history:
+            row = QFrame()
+            row.setObjectName("wbHistoryRow")
+            grid = QGridLayout(row)
+            grid.setContentsMargins(10, 3, 10, 3)
+            grid.setVerticalSpacing(2)
+            folder = entry.get("folder", "")
+            title = _label(entry.get("title", ""), "wbGroupTitle")
+            status = _label(entry.get("status", ""), "wbStatus")
+            status.setProperty("status", status.text())
+            path = _label(display_safe_folder(folder), "wbGroupText")
+            path.setToolTip(path.text())
+            count = _label(f"{entry.get('output_count', 0)} 项", "wbGroupText")
+            stamp = _label(entry.get("created", "")[5:16].replace("T", " "), "wbGroupText")
+            button = _button("打开目录", lambda checked=False, target=folder: self.open_folder_requested.emit(target))
+            button.setEnabled(bool(folder))
+            for label in (title, path):
+                label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            grid.addWidget(title, 0, 0)
+            grid.addWidget(status, 0, 1)
+            if self._compact:
+                grid.addWidget(button, 0, 2)
+                grid.addWidget(path, 1, 0)
+                grid.addWidget(count, 1, 1)
+                grid.addWidget(stamp, 1, 2)
+            else:
+                for col, widget in enumerate((path, count, button, stamp), 2):
+                    grid.addWidget(widget, 0, col)
+                grid.setColumnStretch(2, 3)
+            grid.setColumnStretch(0, 2)
+            self.rows.addWidget(row)
+
+    def sync_theme(self, theme):
+        self.theme_button.setText("浅色" if theme == "dark" else "深色")
 
     def set_compact(self, compact):
-        compact = bool(compact)
-        if self._compact == compact:
-            return
+        changed = self._compact != compact
         self._compact = compact
-        self.layout().setContentsMargins(*((12, 10, 12, 10) if compact else (28, 25, 26, 20)))
-        self.content.setContentsMargins(*((0, 0, 0, 0) if compact else (0, 0, 6, 18)))
-        self.content.setSpacing(14 if compact else 22)
-        self.personal_panel.set_compact(compact)
-        self.group_heading.setStyleSheet("font-size: 14px;" if compact else "")
-        self.group_grid.breakpoints = (360,) if compact else (720, 1100)
-        self.group_grid.maximum_columns = 2 if compact else 3
-        self.group_grid.columns = 0
-        self.group_grid._reflow()
-        for card in self.group_cards.values():
+        self.layout().setContentsMargins(*((9, 8, 9, 8) if compact else (28, 24, 22, 12)))
+        self.content.setSpacing(12 if compact else 18)
+        self.content.setContentsMargins(0, 0, 2 if compact else 6, 12)
+        self.subtitle.setWordWrap(compact)
+        self.greeting.setStyleSheet("font-size: 16px;" if compact else "")
+        hero = self.hero_frame.layout()
+        hero.removeWidget(self.actions)
+        if compact:
+            hero.addWidget(self.actions, 2, 0)
+        else:
+            hero.addWidget(self.actions, 0, 1, 2, 1)
+        self.hero_search.setText("搜索工具" if compact else shortcut_text("搜索工具 · Ctrl+K"))
+        self.compact_toggle_button.setVisible(not compact)
+        self.quick_grid.maximum_columns = 2 if compact else 3
+        self.quick_grid._reflow()
+        for card in self.quick_cards.values():
             card.set_compact(compact)
-        self.updateGeometry()
+        self.personal_panel.set_compact(compact)
+        if changed:
+            self._render_history()
 
 
 class ToolCatalogPage(_ScrollPage):
@@ -568,8 +658,10 @@ class ToolCatalogPage(_ScrollPage):
         if self._compact == compact:
             return
         self._compact = compact
-        self.layout().setContentsMargins(*((12, 10, 12, 10) if compact else (28, 25, 26, 20)))
-        self.content.setContentsMargins(*((0, 0, 0, 0) if compact else (0, 0, 6, 18)))
+        if hasattr(self, "hero_frame"):
+            self.hero_frame.setVisible(not compact)
+        self.layout().setContentsMargins(*((10, 10, 10, 10) if compact else (28, 25, 26, 20)))
+        self.content.setContentsMargins(*((2, 2, 4, 4) if compact else (2, 2, 8, 18)))
         self.content.setSpacing(10 if compact else 20)
         self.title_label.setStyleSheet("font-size: 20px;" if compact else "")
         self.subtitle_label.setVisible(not compact)
@@ -715,7 +807,7 @@ class SourceActionDialog(QDialog):
     def __init__(self, sources, parent=None):
         super().__init__(parent)
         self.setWindowTitle("为文件选择操作")
-        self.setStyleSheet(WORKBENCH_STYLE)
+        # Styles are inherited from the unified application stylesheet (light/dark).
         self.resize(680, 600)
         self.setMinimumSize(440, 380)
         self.selected_action = None

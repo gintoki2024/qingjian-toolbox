@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "version": "0.12.0",
+  "mode": "source",
+  "build_id": "20261231T075233420997Z-ac3697fe442c",
+  "git_commit": "ac3697fe442c48b6bf35ecc357362ce7ee6f20cb",
+  "built_at_utc": "2026-12-31T07:52:33.420997+00:00",
+  "components": {
+    "requirements.txt": {
+      "sha256": "e9c44f73b642a01fdb22ddb77ed33e75a783f18b4ac03c70e48ef5556032ff77"
+    },
+    "runtime-sources.json": {
+      "sha256": "39d8b1eb1882c8e081a0b479938b5c908637eb5c6f8f0125d5168979c10b201f"
+    },
+    "native-sources.json": {
+      "sha256": "6ab4110e991b8cbcc0f5beb2798a34fead07e8b51719e9c5a9c9ef335f2c4f49"
+    },
+    "bootstrap-wheels.json": {
+      "sha256": "36490dc67c0bf3502700e02db987e9581d4c79a5a742ff61e472258cfa6b6ae4"
+    }
+  }
+}

@@ -378,7 +378,8 @@ def run(report_path: Path) -> int:
             loaded = Document(target)
             assert official_source.read_bytes() == source_bytes
             assert loaded.paragraphs[0].runs[0].font.size == Pt(22)
-            assert loaded.paragraphs[-1].runs[0].font.name == "仿宋"
+            from .platform_support import default_document_font
+            assert loaded.paragraphs[-1].runs[0].font.name == default_document_font("仿宋")
             assert loaded.paragraphs[-1].paragraph_format.line_spacing == Pt(28)
             assert "张先生" in loaded.paragraphs[-1].text and "[联系电话]" in loaded.paragraphs[-1].text
             for path in info["reports"]:
@@ -484,39 +485,6 @@ def run(report_path: Path) -> int:
             assert RedactionMemoryStore(library_path).restore_id == ""
             return {"remembered_rules": len(rules), "restored_after_reload": True, "original_unchanged": True}
         check("redaction_memory_reload_and_bulk_replacement", remembered_redaction)
-
-        def notebook_reminder():
-            from datetime import datetime, timedelta
-            from .notebook_store import NotebookStore
-            now = datetime(2026, 10, 29, 9, 0, 0)
-            path = fixtures / "notebook.json"
-            store = NotebookStore(path)
-            task = store.upsert_task({"title": "离线提醒检查", "body": "只使用检查目录的示例事项", "priority": "important",
-                                      "date": "2026-10-29", "remind_at": "2026-10-29T09:05:00",
-                                      "repeat": {"kind": "daily", "interval": 1}, "lead_minutes": 5}, now=now)
-            alerts = store.collect_due(now)
-            assert len(alerts) == 1 and alerts[0]["task_id"] == task["id"]
-            store.snooze(alerts[0]["id"], 10, now=now)
-            restored = NotebookStore(path)
-            assert restored.collect_due(now + timedelta(minutes=9)) == []
-            due = restored.collect_due(now + timedelta(minutes=10))
-            assert len(due) == 1 and due[0]["id"] == alerts[0]["id"]
-            restored.acknowledge(due[0]["id"], now=now + timedelta(minutes=10))
-            assert not restored.find_task(task["id"])["completed"]
-            assert restored.find_task(task["id"])["next_due"] == "2026-10-30T09:05:00"
-            restored.complete_task(task["id"], True, now=now + timedelta(minutes=10))
-            assert NotebookStore(path).find_task(task["id"])["completed"]
-            return {"persistent_snooze": True, "repeat_advanced": True, "completed": True}
-        check("notebook_persistent_snooze_and_repeat", notebook_reminder)
-
-        def perpetual_calendar():
-            from datetime import date
-            from .notebook_calendar import calendar_info
-            new_year = calendar_info(date(2025, 1, 29))
-            assert new_year["lunar_month"] == "正月" and new_year["lunar_day"] == "初一"
-            assert calendar_info(date(2025, 2, 3))["term"] == "立春"
-            return {"offline_lunar_and_solar_terms": True, "year_range": [1900, 2100]}
-        check("offline_perpetual_lunar_calendar", perpetual_calendar)
 
         # Exercise every new tool through the same dispatcher used by the UI.
         from .feature_registry import SPECS as office_specs

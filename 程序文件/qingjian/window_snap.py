@@ -26,9 +26,11 @@ https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdpifor
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 import os
 import weakref
+
+if os.name == "nt":
+    from ctypes import wintypes
 
 from PySide6.QtCore import QAbstractNativeEventFilter, QEvent, QObject, QRect, Qt
 from PySide6.QtGui import QCursor
@@ -97,17 +99,18 @@ def snap_rect(rect: QRect, screens=(), peers=(), *, threshold=14, gap=6) -> QRec
     return result
 
 
-class _MSG(ctypes.Structure):
-    # Win32 MSG, with pointer-sized WPARAM/LPARAM on 64-bit Python.
-    _fields_ = [("hwnd", wintypes.HWND), ("message", wintypes.UINT),
-                ("wParam", wintypes.WPARAM), ("lParam", wintypes.LPARAM),
-                ("time", wintypes.DWORD), ("pt", wintypes.POINT),
-                ("lPrivate", wintypes.DWORD)]
+if os.name == "nt":
+    class _MSG(ctypes.Structure):
+        # Win32 MSG, with pointer-sized WPARAM/LPARAM on 64-bit Python.
+        _fields_ = [("hwnd", wintypes.HWND), ("message", wintypes.UINT),
+                    ("wParam", wintypes.WPARAM), ("lParam", wintypes.LPARAM),
+                    ("time", wintypes.DWORD), ("pt", wintypes.POINT),
+                    ("lPrivate", wintypes.DWORD)]
 
 
-class _MonitorInfo(ctypes.Structure):
-    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
-                ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+    class _MonitorInfo(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                    ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
 
 
 def _qrect(rect):
@@ -318,6 +321,8 @@ class WindowSnapManager(QObject):
                 self._adjusting = False
 
     def _native_message(self, address):
+        if self._native is None:
+            return False, 0
         try:
             message = _MSG.from_address(int(address))
             handle = int(message.hwnd or 0)

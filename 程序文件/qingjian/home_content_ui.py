@@ -1,64 +1,21 @@
-"""Compact home display: local pictures, personal lines and read-only reminders."""
+"""Compact home display: local pictures and personal lines."""
 from __future__ import annotations
 
 from collections import OrderedDict
-from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QRect, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal, Slot
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QImageReader, QPainter, QPainterPath
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QImageReader, QPainter, QPainterPath, QPalette
 from PySide6.QtWidgets import (
     QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea,
     QSizePolicy, QSpinBox, QToolButton, QVBoxLayout, QWidget,
 )
 
-from .home_content import ContentRotation, ContentSnapshot, HomeContentStore, scan_content, upcoming_reminders
+from .home_content import ContentRotation, ContentSnapshot, HomeContentStore, scan_content
 
-_STYLE = """
-QFrame#personalHome {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #ffffff, stop:1 #fcfdff);
-    border: 1px solid #dae0ec; border-radius: 18px;
-}
-QFrame#personalHome QLabel { background: transparent; border: none; }
-QLabel#personalTitle { color: #313a50; font-size: 12px; font-weight: 600; }
-QLabel#personalMeta { color: #8891a3; font-size: 10px; }
-QLabel#personalNotice { color: #8c6d46; font-size: 10px; }
-QLabel#personalEmpty { color: #848ea0; font-size: 11px; padding: 4px; }
-QLabel#personalQuote { color: #40485e; padding: 10px 18px; }
-QFrame#personalQuoteBox {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #f8f8fc, stop:1 #f3f4fa);
-    border: 1px solid #eceef6; border-radius: 14px;
-}
-QFrame#personalReminders { background: transparent; border: none; }
-QWidget#personalImageBar { background: transparent; border: none; }
-QWidget#personalImageBar QLabel { color: #687084; }
-QToolButton#personalAction {
-    border: none; border-radius: 9px; background: transparent;
-    color: #7f7a9c; padding: 2px 7px; font-size: 10px;
-}
-QToolButton#personalAction:hover { background: #efecfa; color: #54468c; }
-QToolButton#personalAction:pressed { background: #e5e0f7; }
-QToolButton#personalAction:disabled { color: #c4c8d2; }
-QWidget#personalImageBar QToolButton#personalAction {
-    color: #655e84; background: rgba(255, 255, 255, 185);
-    border-radius: 10px; min-width: 16px; font-size: 12px;
-}
-QWidget#personalImageBar QToolButton#personalAction:hover { background: #ffffff; color: #493d82; }
-QWidget#personalImageBar QToolButton#personalAction:disabled { color: #c0c3cd; background: rgba(255, 255, 255, 95); }
-QFrame#personalTabs { background: #f1f2f8; border: 1px solid #e8eaf2; border-radius: 12px; }
-QToolButton#personalTab {
-    border: none; border-radius: 9px; background: transparent;
-    color: #7e8698; padding: 2px 11px; font-size: 10px;
-}
-QToolButton#personalTab:hover { color: #564a8e; }
-QToolButton#personalTab:checked { background: #ffffff; color: #514488; font-weight: 600; }
-QFrame#personalDivider { background: #eceef4; border: none; }
-"""
-_PRIORITY = {"urgent": ("紧急", "#b96570"), "important": ("重要", "#b38c45"),
-             "normal": ("普通", "#7a88b0"), "low": ("低", "#7c9d91")}
 _MODE_LABELS = (("顺序循环", "sequential"), ("随机循环", "random"), ("单个不循环", "single"))
-_DISPLAY_LABELS = (("图片", "images"), ("文字", "quotes"), ("待办事项", "reminders"))
+_DISPLAY_LABELS = (("图片", "images"), ("文案", "quotes"))
 
 
 def _label(text="", object_name="personalMeta", parent=None):
@@ -94,7 +51,7 @@ class _ScanTask(QRunnable):
         try:
             result = scan_content(self.folder)
         except Exception:
-            result = ContentSnapshot(warnings=("素材读取失败，请检查文件夹后刷新。",), folder=self.folder)
+            result = ContentSnapshot(warnings=("素材读取失败，请检查文件夹后刷新。",), folder=self.folder, read_failed=True)
         self.signals.finished.emit(self.token, result)
 
 
@@ -143,7 +100,7 @@ class _ImageCanvas(QWidget):
     def __init__(self):
         super().__init__()
         self.image = QImage()
-        self._backdrop = QColor("#f3f3f7")
+        self._average = QColor()
         self.message = ""
         self.setObjectName("personalImage")
         # Grows with the window; the picture is always fitted completely.
@@ -169,11 +126,9 @@ class _ImageCanvas(QWidget):
     def set_image(self, image, message=""):
         self.image = image
         self.message = message
-        self._backdrop = QColor("#f3f3f7")
+        self._average = QColor()
         if not image.isNull():
-            average = image.scaled(1, 1, Qt.IgnoreAspectRatio, Qt.SmoothTransformation).pixelColor(0, 0)
-            self._backdrop = QColor((average.red() + 2 * 247) // 3, (average.green() + 2 * 246) // 3,
-                                    (average.blue() + 2 * 244) // 3)
+            self._average = image.scaled(1, 1, Qt.IgnoreAspectRatio, Qt.SmoothTransformation).pixelColor(0, 0)
         self.update()
 
     def image_area(self):
@@ -186,18 +141,19 @@ class _ImageCanvas(QWidget):
         painter.setRenderHint(QPainter.SmoothPixmapTransform)
         path = QPainterPath()
         path.addRoundedRect(self.rect().adjusted(0, 0, -1, -1), 14, 14)
-        painter.fillPath(path, QColor("#f3f3f7"))
+        # Resolve the themed canvas palette on each repaint, including live theme changes.
+        painter.fillPath(path, self.palette().color(QPalette.ColorRole.Window))
         painter.setClipPath(path)
         area = self.image_area()
         if not self.image.isNull():
-            # A pale tint of the picture's own average colour fills the
-            # letterbox, so any ratio blends calmly into the pane.
-            painter.fillRect(self.rect(), self._backdrop)
+            tint = QColor(self._average)
+            tint.setAlpha(tint.alpha() // 5)
+            painter.fillRect(self.rect(), tint)
             target = self.image.size().scaled(area.size(), Qt.KeepAspectRatio)
             x, y = (area.width() - target.width()) // 2, (area.height() - target.height()) // 2
             painter.drawImage(QRect(x, y, target.width(), target.height()), self.image)
         elif self.message:
-            painter.setPen(QColor("#8a93a3"))
+            painter.setPen(self.palette().color(QPalette.ColorRole.WindowText))
             painter.drawText(area.adjusted(16, 10, -16, -10), Qt.AlignCenter | Qt.TextWordWrap, self.message)
 
     def resizeEvent(self, event):
@@ -223,7 +179,7 @@ class HomeContentSettingsDialog(QDialog):
         body = QWidget()
         layout = QVBoxLayout(body)
         layout.setContentsMargins(3, 3, 10, 3)
-        tip = _label("图片、文字、待办事项三选一，占满下方展示区。可直接使用首页按钮切换，图片与文字各自记住播放方式。", "personalEmpty")
+        tip = _label("可在首页切换图片与文案，分别设置播放方式。", "personalEmpty")
         tip.setWordWrap(True)
         layout.addWidget(tip)
         display_form = QFormLayout()
@@ -270,16 +226,6 @@ class HomeContentSettingsDialog(QDialog):
             form.addRow("间隔", interval)
             form.addRow("固定内容", fixed)
             layout.addLayout(form)
-        form = QFormLayout()
-        self.days = QSpinBox()
-        self.days.setRange(1, 31)
-        self.days.setSuffix(" 天（含今天）")
-        self.days.setValue(settings["reminder_days"])
-        form.addRow("近期事项", self.days)
-        layout.addLayout(form)
-        note = _label("同时显示未完成的逾期事项。新增、编辑和实际弹窗提醒仍由“记事与提醒”管理。首页不修改事项或提醒状态。", "personalEmpty")
-        note.setWordWrap(True)
-        layout.addWidget(note)
         self.status = _label("", "personalNotice")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
@@ -305,7 +251,7 @@ class HomeContentSettingsDialog(QDialog):
 
     def reload_choices(self):
         folder = self.folder.text().strip()
-        if folder == self._snapshot.folder:
+        if folder == self._snapshot.folder and not self._snapshot.read_failed:
             return
         self._scan_token += 1
         token = self._scan_token
@@ -335,7 +281,9 @@ class HomeContentSettingsDialog(QDialog):
             match = combo.findData(selected)
             combo.setCurrentIndex(match if match >= 0 else 0)
         text = f"已找到 {len(snapshot.images)} 张图片、{len(snapshot.quotes)} 条文案。" if snapshot.folder else "尚未选择素材文件夹。"
-        if snapshot.warnings:
+        if snapshot.read_failed:
+            text = " ".join(snapshot.warnings)
+        elif snapshot.warnings:
             text += " " + " ".join(snapshot.warnings)
         self.status.setText(text)
 
@@ -353,7 +301,6 @@ class HomeContentSettingsDialog(QDialog):
             result[kind + "_mode"] = self.modes[kind].currentData()
             result[kind + "_interval"] = self.intervals[kind].value()
             result["fixed_" + kind] = self.fixed[kind].currentData() or ""
-        result["reminder_days"] = self.days.value()
         return result
 
 
@@ -365,14 +312,12 @@ class PersonalHomePanel(QFrame):
     def __init__(self, settings_path=None, parent=None):
         super().__init__(parent)
         self.setObjectName("personalHome")
-        self.setStyleSheet(_STYLE)
+        # Styles are inherited from the unified application stylesheet (light/dark).
         # Fills the rest of the home page, so the picture or text pane follows
         # the window size instead of leaving an empty band underneath.
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.store = HomeContentStore(settings_path)
         self.snapshot = ContentSnapshot()
-        self._notebook_store = None
-        self._reminder_token = None
         self._compact = None
         self._scan_token = self._image_token = 0
         self._jobs = {}
@@ -384,11 +329,8 @@ class PersonalHomePanel(QFrame):
         self.image_rotation, self.quote_rotation = ContentRotation(), ContentRotation()
         self.image_timer = QTimer(self)
         self.quote_timer = QTimer(self)
-        self.reminder_timer = QTimer(self)
-        self.reminder_timer.setInterval(15000)
         self.image_timer.timeout.connect(lambda: self._step_image(1, automatic=True))
         self.quote_timer.timeout.connect(lambda: self._step_quote(1, automatic=True))
-        self.reminder_timer.timeout.connect(self._check_reminders)
         self._resize_timer = QTimer(self)
         self._resize_timer.setSingleShot(True)
         self._resize_timer.setInterval(120)
@@ -397,7 +339,7 @@ class PersonalHomePanel(QFrame):
         self._quote_fit_timer.setSingleShot(True)
         self._quote_fit_timer.timeout.connect(self._fit_quote_font)
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(14, 10, 14, 14)
+        outer.setContentsMargins(14, 7, 14, 11)
         outer.setSpacing(8)
         heading = QHBoxLayout()
         heading.setSpacing(4)
@@ -407,10 +349,12 @@ class PersonalHomePanel(QFrame):
         title.setMinimumWidth(0)
         title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         heading.addWidget(title, 1)
-        self.refresh_button = _button("刷新", "重新读取图片、TXT 和近期事项", self.refresh_content)
+        self.refresh_button = _button("刷新", "重新读取图片与 TXT", self.refresh_content)
         self.settings_button = _button("自定义", "设置首页内容与轮播方式", self.open_settings)
         heading.addWidget(self.refresh_button)
         heading.addWidget(self.settings_button)
+        self.collapse_button = _button("折叠", "折叠或展开我的一隅", self.toggle_collapsed)
+        heading.addWidget(self.collapse_button)
         outer.addLayout(heading)
         # A small segmented control on its own row keeps the switcher light,
         # never widens narrow windows, and leaves the height to the picture
@@ -435,10 +379,16 @@ class PersonalHomePanel(QFrame):
         tab_row.setContentsMargins(0, 0, 0, 0)
         tab_row.addWidget(self.mode_tabs)
         tab_row.addStretch()
+        self.notebook_button = _button("青叶工作簿 ↗", "打开青叶工作簿", self.notebook_requested.emit)
+        tab_row.addWidget(self.notebook_button)
         outer.addLayout(tab_row)
         self.notice = _label("", "personalNotice")
         self.notice.setWordWrap(True)
-        outer.addWidget(self.notice)
+        feedback = QHBoxLayout()
+        feedback.addWidget(self.notice, 1)
+        self.retry_button = _button("重试", "重新读取设置和素材", self.retry_content)
+        feedback.addWidget(self.retry_button)
+        outer.addLayout(feedback)
         self.empty = _label("选择一个素材文件夹，放入喜欢的图片与 TXT 文案。", "personalEmpty")
         self.empty.setWordWrap(True)
         self.empty.setAlignment(Qt.AlignCenter)
@@ -476,24 +426,6 @@ class PersonalHomePanel(QFrame):
         quotes_layout.addWidget(self.quote_scroll, 1)
         self.quote_scroll.viewport().installEventFilter(self)
         outer.addWidget(self.quote_box, 1)
-        self.reminders = QFrame()
-        self.reminders.setObjectName("personalReminders")
-        reminders_layout = QVBoxLayout(self.reminders)
-        reminders_layout.setContentsMargins(0, 1, 0, 0)
-        reminders_layout.setSpacing(2)
-        reminder_heading = QHBoxLayout()
-        self.reminder_caption = _label("近期事项")
-        reminder_heading.addWidget(self.reminder_caption, 1)
-        self.notebook_button = _button("记事与提醒 ↗", "打开记事与提醒", self.notebook_requested.emit)
-        reminder_heading.addWidget(self.notebook_button)
-        reminders_layout.addLayout(reminder_heading)
-        self.reminder_body = QWidget()
-        self.reminder_rows = QVBoxLayout(self.reminder_body)
-        self.reminder_rows.setContentsMargins(0, 0, 0, 0)
-        self.reminder_rows.setSpacing(2)
-        reminders_layout.addWidget(self.reminder_body)
-        reminders_layout.addStretch()
-        outer.addWidget(self.reminders, 1)
         self.set_compact(True)
         self._apply_snapshot(ContentSnapshot())
         QTimer.singleShot(0, self.refresh_content)
@@ -507,15 +439,15 @@ class PersonalHomePanel(QFrame):
         if self._compact == compact:
             return
         self._compact = compact
+        self.layout().setContentsMargins(*((7, 6, 7, 8) if compact else (14, 7, 14, 11)))
         # A minimum keeps the pane readable; any extra window height goes to it.
         height = 190 if compact else 260
-        for widget in (self.image_view, self.quote_box, self.reminders, self.empty):
+        for widget in (self.image_view, self.quote_box, self.empty):
             widget.setMinimumHeight(height)
             widget.setMaximumHeight(16777215)
             widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.quote_text.setAlignment(Qt.AlignCenter)
         self._queue_quote_fit()
-        self.refresh_reminders()
         self._queue_image_resize()
 
     def select_mode(self, mode):
@@ -526,16 +458,29 @@ class PersonalHomePanel(QFrame):
             self.notice.setText(str(exc))
             self.notice.show()
 
-    def set_notebook_store(self, store):
-        self._notebook_store = store
-        self._reminder_token = None
-        self.refresh_reminders()
+    @property
+    def collapsed(self) -> bool:
+        return self.store.collapsed
+
+    def toggle_collapsed(self):
+        try:
+            self.apply_settings({"collapsed": not self.collapsed})
+        except (OSError, ValueError) as exc:
+            self.notice.setText(str(exc))
+            self.notice.show()
+
+    def retry_content(self):
+        if self.store.last_error:
+            self.store.reload()
+            self._apply_snapshot(ContentSnapshot())
+        self.refresh_content()
 
     def apply_settings(self, values):
         previous = self.settings
         updated = self.store.update(values)
         self.settings_changed.emit(updated)
         if previous["folder"] != updated["folder"]:
+            self._apply_snapshot(ContentSnapshot())
             self.refresh_content()
         else:
             self._apply_snapshot(self.snapshot)
@@ -550,7 +495,6 @@ class PersonalHomePanel(QFrame):
         dialog.deleteLater()
 
     def refresh_content(self):
-        self.refresh_reminders()
         self._scan_token += 1
         token = self._scan_token
         folder = self.settings["folder"]
@@ -559,6 +503,7 @@ class PersonalHomePanel(QFrame):
             self.content_loaded.emit()
             return
         self.refresh_button.setEnabled(False)
+        self.retry_button.hide()
         self.notice.setText("正在读取素材目录…")
         self.notice.show()
         task = _ScanTask(token, folder)
@@ -584,10 +529,20 @@ class PersonalHomePanel(QFrame):
         has_folder = bool(settings["folder"])
         mode = settings["display_mode"]
         self.mode_buttons[mode].setChecked(True)
-        self.image_view.setVisible(mode == "images" and has_folder)
-        self.quote_box.setVisible(mode == "quotes" and has_folder)
-        self.reminders.setVisible(mode == "reminders")
-        self.empty.setVisible(not has_folder and mode != "reminders")
+        expanded = not self.collapsed
+        self.collapse_button.setText("折叠" if expanded else "展开")
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding if expanded else QSizePolicy.Fixed)
+        self.mode_tabs.setVisible(expanded)
+        self.notebook_button.setVisible(expanded)
+        if not expanded:
+            self._resize_timer.stop()
+            self._pending_image_request = None
+        failed = bool(self.store.last_error or snapshot.read_failed)
+        self.retry_button.setVisible(failed)
+        visible = expanded and not failed and snapshot.folder == settings["folder"]
+        self.image_view.setVisible(visible and mode == "images" and has_folder)
+        self.quote_box.setVisible(visible and mode == "quotes" and has_folder)
+        self.empty.setVisible(visible and not has_folder)
         self.empty.setText("点击“自定义”，选择放有图片的素材文件夹。" if mode == "images"
                            else "点击“自定义”，选择放有 TXT 文案的素材文件夹。")
         notices = [self.store.last_error, *snapshot.warnings]
@@ -598,11 +553,10 @@ class PersonalHomePanel(QFrame):
         self.refresh_button.setEnabled(True)
         self._show_image()
         self._show_quote()
-        self.refresh_reminders()
         self._sync_timers()
 
     def _queue_image_resize(self):
-        if self.isVisible() and self.settings["display_mode"] == "images":
+        if self.image_view.isVisible():
             self._resize_timer.start()
 
     def _show_image(self):
@@ -623,7 +577,7 @@ class PersonalHomePanel(QFrame):
         caption = f"{self.image_rotation.index + 1}/{len(images)} · {path.name}{suffix}"
         self.image_view.caption.setText(caption)
         self.image_view.caption.setToolTip(caption)
-        if self.settings["display_mode"] != "images" or not self.isVisible():
+        if not self.image_view.isVisible():
             self._pending_image_request = None
             return
         ratio = min(2.0, max(1.0, self.devicePixelRatioF()))
@@ -659,7 +613,7 @@ class PersonalHomePanel(QFrame):
             return
         token, path, size, key = self._pending_image_request
         self._pending_image_request = None
-        if token != self._image_token or key != self._requested_image_key or not self.isVisible() or self.settings["display_mode"] != "images":
+        if token != self._image_token or key != self._requested_image_key or not self.image_view.isVisible():
             return
         task = _ImageTask(token, path, size, key)
         task.signals.finished.connect(self._image_ready)
@@ -733,7 +687,7 @@ class PersonalHomePanel(QFrame):
             self.quote_text.setStyleSheet(f"font-size:{size}px;")
 
     def _step_image(self, direction, automatic=False):
-        if automatic and (not self.isVisible() or self.settings["display_mode"] != "images"):
+        if automatic and not self.image_view.isVisible():
             return
         self.image_rotation.step(direction, automatic=automatic)
         self._show_image()
@@ -742,7 +696,7 @@ class PersonalHomePanel(QFrame):
             self._sync_timers()
 
     def _step_quote(self, direction, automatic=False):
-        if automatic and (not self.isVisible() or self.settings["display_mode"] != "quotes"):
+        if automatic and not self.quote_box.isVisible():
             return
         self.quote_rotation.step(direction, automatic=automatic)
         self._show_quote()
@@ -761,73 +715,22 @@ class PersonalHomePanel(QFrame):
     def _sync_timers(self):
         settings = self.settings
         for kind, timer, count in (("image", self.image_timer, len(self.snapshot.images)), ("quote", self.quote_timer, len(self.snapshot.quotes))):
-            display_mode = "images" if kind == "image" else "quotes"
-            running = self.isVisible() and settings["display_mode"] == display_mode and settings[kind + "_mode"] != "single" and count > 1
+            pane = self.image_view if kind == "image" else self.quote_box
+            running = pane.isVisible() and settings[kind + "_mode"] != "single" and count > 1
             if running:
                 timer.start(settings[kind + "_interval"] * 1000)
             else:
                 timer.stop()
-        if self.isVisible() and settings["display_mode"] == "reminders":
-            self.reminder_timer.start()
-        else:
-            self.reminder_timer.stop()
-
-    def _check_reminders(self):
-        now = datetime.now()
-        token = (getattr(self._notebook_store, "revision", None), now.strftime("%Y-%m-%d %H:%M"))
-        if token != self._reminder_token:
-            self.refresh_reminders()
-
-    def refresh_reminders(self):
-        if not hasattr(self, "reminder_rows"):
-            return
-        now = datetime.now()
-        self._reminder_token = (getattr(self._notebook_store, "revision", None), now.strftime("%Y-%m-%d %H:%M"))
-        while self.reminder_rows.count():
-            item = self.reminder_rows.takeAt(0)
-            if item.widget() is not None:
-                item.widget().deleteLater()
-        days = self.settings["reminder_days"]
-        try:
-            rows = upcoming_reminders(self._notebook_store, now=now, days=days)
-        except (OSError, ValueError, TypeError):
-            rows = []
-        self.reminder_caption.setText(f"近期 {days} 天" + (f" · {len(rows)} 项" if rows else ""))
-        if not rows:
-            label = _label("暂无近期未完成事项。", "personalEmpty")
-            self.reminder_rows.addWidget(label)
-            return
-        for item in rows[:5 if self._compact else 8]:
-            row = QWidget()
-            layout = QHBoxLayout(row)
-            layout.setContentsMargins(1, 0, 0, 0)
-            layout.setSpacing(5)
-            name, color = _PRIORITY.get(item["priority"], _PRIORITY["normal"])
-            dot = _label("●")
-            dot.setStyleSheet(f"color:{color};font-size:8px;")
-            dot.setToolTip("重要程度：" + name)
-            title = _label(item["title"])
-            title.setStyleSheet("color:#565f73;font-size:11px;padding:4px 0;")
-            title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-            title.setToolTip(item["title"] + ("\n" + item["body"] if item["body"] else ""))
-            when = _label(item["label"] + (" ↻" if item["recurring"] else ""))
-            when.setStyleSheet(f"color:{'#b36e70' if item['overdue'] else '#8791a2'};font-size:10px;")
-            layout.addWidget(dot)
-            layout.addWidget(title, 1)
-            layout.addWidget(when)
-            self.reminder_rows.addWidget(row)
 
     def showEvent(self, event):
         super().showEvent(event)
         self._sync_timers()
-        self._check_reminders()
         self._queue_image_resize()
         self._queue_quote_fit()
 
     def hideEvent(self, event):
         self.image_timer.stop()
         self.quote_timer.stop()
-        self.reminder_timer.stop()
         self._resize_timer.stop()
         self._quote_fit_timer.stop()
         self._pending_image_request = None

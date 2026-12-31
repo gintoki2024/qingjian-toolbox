@@ -1,7 +1,6 @@
 """Verify the Qingjian icon suite and taskbar icon bindings across top-level windows."""
 from __future__ import annotations
 
-from datetime import datetime
 import struct
 
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QSize
@@ -16,9 +15,6 @@ from qingjian.icons import (
     notebook_icon, reminder_icon, render_icon_pixmap, search_icon, tasks_icon,
     toolbox_icon,
 )
-from qingjian.notebook_runtime import ReminderCard, _icon as tray_notebook_icon
-from qingjian.notebook_store import NotebookStore
-from qingjian.notebook_ui import NotebookWindow, TaskEditorDialog
 from qingjian.results_view import ResultDialog
 from qingjian.search_ui import DocumentSearchDialog
 from qingjian.window_appearance import AppearanceController, AppearanceDialog
@@ -59,7 +55,6 @@ def test_qingjian_icon_suite_resolutions_and_distinct_designs():
     # Ensure each major window role has a visually distinct icon design
     assert len({rendered_64["toolbox"], rendered_64["notebook"], rendered_64["tasks"],
                 rendered_64["converter"], rendered_64["reminder"]}) == 5
-    assert _png_bytes(tray_notebook_icon().pixmap(QSize(64, 64))) == _png_bytes(notebook_icon().pixmap(QSize(64, 64)))
 
 
 def test_multi_size_ico_serialization_and_process_identity():
@@ -80,10 +75,6 @@ def test_all_top_level_windows_bind_matching_qingjian_icons(tmp_path):
     app = QApplication.instance() or QApplication([])
     assert app is not None
     window = Window(start_home=True, data_path=tmp_path / "profile.json")
-    store = NotebookStore(tmp_path / "notebook.json")
-    notebook = NotebookWindow(store, clock=lambda: datetime(2026, 4, 20, 9, 0))
-    editor = TaskEditorDialog(store, clock=lambda: datetime(2026, 4, 20, 9, 0))
-    reminder = ReminderCard({"id": "a1", "title": "测试提醒", "due": "2026-04-20T09:00:00"})
     converter = ConverterWindow(tmp_path / "converter.json")
     search_dlg = DocumentSearchDialog([], {"query": "青简"})
     dup_dlg = DuplicatesDialog([], {})
@@ -94,10 +85,6 @@ def test_all_top_level_windows_bind_matching_qingjian_icons(tmp_path):
     try:
         expected_pairs = [
             (window, "toolbox"),
-            (notebook, "notebook"),
-            (notebook.tasks_window, "tasks"),
-            (editor, "notebook"),
-            (reminder, "reminder"),
             (converter, "converter"),
             (search_dlg, "search"),
             (dup_dlg, "duplicates"),
@@ -114,12 +101,10 @@ def test_all_top_level_windows_bind_matching_qingjian_icons(tmp_path):
         assert not window.converter_button.icon().isNull()
         assert not window.notebook_button.icon().isNull()
     finally:
-        for w in (result_dlg, appearance_dlg, dup_dlg, search_dlg, converter, reminder, editor):
+        for w in (result_dlg, appearance_dlg, dup_dlg, search_dlg, converter):
             w.close()
             w.deleteLater()
         appearance_ctrl.shutdown()
-        notebook.close_windows()
-        notebook.deleteLater()
         window.close()
         window.deleteLater()
         app.processEvents()

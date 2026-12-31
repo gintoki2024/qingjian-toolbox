@@ -20,10 +20,10 @@ v0.11.2 完整包内实际分发的 Python 库版本记录在 `程序文件/lice
 | Python | `程序文件/Python/LICENSE.txt`；[上游源码](https://github.com/python/cpython) |
 | LibreOffice | `程序文件/engines/LibreOffice/license.txt`；[对应发布源码目录](https://download.documentfoundation.org/libreoffice/src/) |
 | extract-msg | `程序文件/Python/Lib/site-packages/extract_msg-<版本>.dist-info` 内的许可文件（GPLv3）；另见 `程序文件/licenses` 与[源码](https://github.com/TeamMsgExtractor/msg-extractor) |
-| Ghostscript | `程序文件/support/Ghostscript/licenses/COPYING`（AGPLv3）；对应源码归档保存在 `support/Ghostscript/sources` |
+| Ghostscript | `程序文件/support/Ghostscript/licenses/COPYING`（AGPLv3）；自 `v0.12.0` 起对应上游源码归档独立发布于 Release 附件 `QingjianToolbox-v0.12.0-Upstream-Sources.zip` |
 | 7-Zip | `程序文件/support/7zip/License.txt`（含 LGPL / unRAR 等说明）；对应源码归档保存在 `support/7zip/sources` |
 | OFDRW 与桥依赖 | `程序文件/support/OFD` 中的许可证、`source-origins.json`、桥源码与重建说明 |
-| Eclipse Temurin Java | `程序文件/support/OFD/runtime/legal`；对应源码归档保存在 `support/OFD/sources` |
+| Eclipse Temurin Java | `程序文件/support/OFD/runtime/legal`；自 `v0.12.0` 起对应上游源码归档独立发布于 Release 附件 `QingjianToolbox-v0.12.0-Upstream-Sources.zip` |
 | 其他 Python 库 | `程序文件/licenses` 及各包 dist-info 的 license/metadata；构建版本见 `程序文件/licenses/组件版本.json` |
 
 完整包的 `程序文件/support/component-checksums.json` 保存对应原生组件校验清单。轻量源码不携带大型引擎或大型上游源码归档，保留来源、校验、小型许可和源码获取说明；补齐逻辑见 `程序文件/native-sources.json`、`runtime-sources.json` 和 `bootstrap-wheels.json`。源码包复用的解释器及后续实际安装版本可能与完整包不同，以该环境中的版本及各自许可为准。

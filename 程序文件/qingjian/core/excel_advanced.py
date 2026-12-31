@@ -22,6 +22,7 @@ from openpyxl.utils import get_column_letter, quote_sheetname, range_boundaries
 
 from . import conversion, excel_ops
 from .common import CancelledError, atomic_write, ensure_cancel, expand_inputs, make_result, notify, unique_path
+from .office_specs import EXCEL_ADVANCED_SPECS as TOOL_SPECS
 
 _N = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
@@ -31,42 +32,6 @@ _REF = re.compile(r"\{([^{}]+)\}|\[([^\[\]]+)\]")
 _CELL = re.compile(r"\$?([A-Za-z]{1,3})\$?([1-9][0-9]{0,6})\Z")
 _NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\Z")
 
-
-def _field(key, title, kind="text", default="", **extra):
-    return dict(key=key, title=title, kind=kind, default=default, **extra)
-
-
-TOOL_SPECS = {
-    "excel_audit": dict(title="数字勾稽与计算检查", nav="数字勾稽检查", group="表格处理", extensions={".xlsx"},
-        description="按自定义规则检查行内合计、比例和指定单元格关系，定位数字与公式异常。",
-        note="行内规则如 {合计} = {收入}+{补贴}；单元格规则如 [B8] = SUM([B2:B7])，左右分别填写。仅用已保存的公式缓存，不重算；空值、错误值和缺缓存单独报告。",
-        fields=[_field("sheet", "工作表名称", placeholder="留空读取第一张可见页"),
-                _field("header_row", "表头所在行", "int", 1, minimum=1, maximum=1000),
-                _field("rules", "勾稽规则", "rules", [], columns=[("name", "规则名称"), ("left", "左侧算式"), ("right", "右侧算式")]),
-                _field("numeric_tolerance", "数值允许误差", "float", 0.01, minimum=0, maximum=1e12, decimals=6),
-                _field("recursive", "包含子文件夹", "bool", True)]),
-    "excel_lookup": dict(title="多表匹配与字段回填", nav="多表匹配回填", group="表格处理", extensions={".xlsx", ".xlsm", ".csv", ".tsv"},
-        description="按联合主键把参考表中的多个字段回填到目标表，保留冲突与未匹配清单。",
-        note="队列第一份为目标表，第二份为参考表。重复键、空键不强行匹配；默认只填空值。结果为标准值表，不保留原样式、公式、图表或宏，原文件不改动。",
-        fields=[_field("key_mappings", "主键对应关系", "rules", [], columns=[("target", "目标表列名"), ("source", "参考表列名")]),
-                _field("fill_mappings", "回填字段对应关系", "rules", [], columns=[("target", "目标列名（可新增）"), ("source", "参考表列名")]),
-                _field("sheet_target", "目标工作表"), _field("sheet_reference", "参考工作表"),
-                _field("header_row", "表头所在行", "int", 1, minimum=1, maximum=1000),
-                _field("trim_keys", "主键忽略首尾空白", "bool", True),
-                _field("overwrite", "允许覆盖冲突原值（仍记录原值）", "bool", False)]),
-    "excel_print": dict(title="表格打印排版与PDF", nav="表格打印排版", group="表格处理", extensions={".xlsx"},
-        description="批量生成设置纸张、方向、重复表头和页边距的打印副本，可同时导出PDF。",
-        note="仅处理XLSX，保留原件和公式缓存。PDF使用已保存的静态值，不运行宏或更新外链；缺公式缓存、含活动连接或不兼容结构时明确提示。",
-        fields=[_field("sheet", "工作表名称", placeholder="留空调整所有可见工作表"),
-                _field("paper", "纸张", "choice", "A4", choices=[("A4", "A4"), ("A3", "A3"), ("Letter", "LETTER")]),
-                _field("orientation", "方向", "choice", "portrait", choices=[("纵向", "portrait"), ("横向", "landscape")]),
-                _field("fit_width", "缩放为一页宽（高度不限）", "bool", True),
-                _field("repeat_rows", "每页重复表头行", "text", "1:1", placeholder="例如 1:2；留空取消"),
-                _field("print_area", "打印区域", "text", "", placeholder="例如 A1:H60；留空保留原设置"),
-                _field("margin_cm", "四边页边距（厘米）", "float", 1.5, minimum=0, maximum=5, decimals=2),
-                _field("output_pdf", "同时生成PDF", "bool", False),
-                _field("recursive", "包含子文件夹", "bool", True)]),
-}
 
 GUIDES = {
     "excel_audit": dict(intro="把需要成立的数字关系写成规则，逐条核验并保留来源位置。",
@@ -539,8 +504,9 @@ def _package_parts(path):
         content = package.read("[Content_Types].xml")
         if any("vbaproject" in name.casefold() or "macrosheets/" in name.casefold() for name in names) or b"macroEnabled" in content:
             raise ValueError("该XLSX含宏或宏表，请先另存为无宏的标准XLSX。")
-        workbook = ET.fromstring(package.read("xl/workbook.xml"))
-        relations = ET.fromstring(package.read("xl/_rels/workbook.xml.rels"))
+        from .common import safe_xml_fromstring
+        workbook = safe_xml_fromstring(package.read("xl/workbook.xml"))
+        relations = safe_xml_fromstring(package.read("xl/_rels/workbook.xml.rels"))
         targets = {relation.get("Id"): relation.get("Target") for relation in relations if relation.get("TargetMode") != "External"}
         sheets = []
         for index, sheet in enumerate(workbook.find(_N + "sheets")):
@@ -618,7 +584,8 @@ def _layout_copy(source, target, options, cancel):
         for index, name, _state, part in selected:
             ensure_cancel(cancel)
             original_xml = package.read(part)
-            root = ET.fromstring(original_xml)
+            from .common import safe_xml_fromstring
+            root = safe_xml_fromstring(original_xml)
             sheet_properties = _element(root, "sheetPr")
             page_properties = sheet_properties.find(_N + "pageSetUpPr")
             if page_properties is None:
@@ -692,7 +659,8 @@ def _static_pdf_input(source, target, cancel):
                 continue
             data = package.read(info.filename)
             if info.filename.endswith(".rels"):
-                root = ET.fromstring(data)
+                from .common import safe_xml_fromstring
+                root = safe_xml_fromstring(data)
                 for relation in list(root):
                     kind = relation.get("Type", "").rsplit("/", 1)[-1]
                     if kind in {"externalLink", "calcChain"}:
@@ -704,13 +672,15 @@ def _static_pdf_input(source, target, cancel):
                             raise ValueError("PDF导出检测到外部对象关系，已停止；请将链接图片等嵌入工作簿后重试。")
                 data = _xml(root, data)
             elif info.filename == "[Content_Types].xml":
-                root = ET.fromstring(data)
+                from .common import safe_xml_fromstring
+                root = safe_xml_fromstring(data)
                 for item in list(root):
                     if item.get("PartName", "").lstrip("/") in remove:
                         root.remove(item)
                 data = _xml(root, data)
             elif info.filename == "xl/workbook.xml":
-                root = ET.fromstring(data)
+                from .common import safe_xml_fromstring
+                root = safe_xml_fromstring(data)
                 for name in ("externalReferences", "calcPr"):
                     child = root.find(_N + name)
                     if child is not None:
@@ -722,7 +692,8 @@ def _static_pdf_input(source, target, cancel):
                             raise ValueError("PDF导出检测到动态命名公式或外部命名范围（" + definition.get("name", "") + "），请先另存为静态值工作簿；打印副本仍已保留。")
                 data = _xml(root, data)
             elif info.filename.startswith("xl/worksheets/") and info.filename.endswith(".xml"):
-                root = ET.fromstring(data)
+                from .common import safe_xml_fromstring
+                root = safe_xml_fromstring(data)
                 count = 0
                 for cell in root.iter(_N + "c"):
                     count += 1
@@ -741,7 +712,8 @@ def _static_pdf_input(source, target, cancel):
                     root.remove(hyperlinks)
                 data = _xml(root, data)
             elif info.filename.startswith("xl/tables/") and info.filename.endswith(".xml"):
-                root = ET.fromstring(data)
+                from .common import safe_xml_fromstring
+                root = safe_xml_fromstring(data)
                 for parent in root.iter():
                     for child in list(parent):
                         if child.tag in {_N + "calculatedColumnFormula", _N + "totalsRowFormula"}:

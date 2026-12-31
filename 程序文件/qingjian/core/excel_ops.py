@@ -219,11 +219,12 @@ def _raw_date_serials(path, sheet_name, coordinates, cancel=None):
     namespace = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
     relation_id = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
     result = {}
+    from .common import safe_xml_fromstring
     with ZipFile(path) as package:
-        workbook = ET.fromstring(package.read("xl/workbook.xml"))
+        workbook = safe_xml_fromstring(package.read("xl/workbook.xml"))
         sheets = workbook.find(namespace + "sheets")
         identifier = next((sheet.get(relation_id) for sheet in sheets if sheet.get("name") == sheet_name), None)
-        relationships = ET.fromstring(package.read("xl/_rels/workbook.xml.rels"))
+        relationships = safe_xml_fromstring(package.read("xl/_rels/workbook.xml.rels"))
         target = next((item.get("Target") for item in relationships if item.get("Id") == identifier), None)
         if not target:
             raise ValueError("无法核验日期系统边界值，请先把日期列在 Excel 中另存为明确文本。")

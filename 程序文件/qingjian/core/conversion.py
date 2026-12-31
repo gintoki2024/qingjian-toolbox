@@ -19,10 +19,23 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+from ..platform_support import default_document_font, user_cache_dir
+from .common import PDFIUM_LOCK
+
 
 def _engine_candidates(root: Path) -> list[Path]:
+    if sys.platform == "darwin":
+        return _selected_engine_candidates(root / "engines" / "LibreOffice")
     base = root / "engines" / "LibreOffice" / "program"
     return [base / "soffice.com", base / "soffice.exe"]
+
+
+def _selected_engine_candidates(selected: Path) -> list[Path]:
+    if sys.platform == "darwin":
+        return [selected / "Contents/MacOS/soffice",
+                selected / "LibreOffice.app/Contents/MacOS/soffice",
+                selected / "bin/soffice", selected]
+    return [selected]
 
 
 def _bundled_roots() -> list[Path]:
@@ -40,7 +53,10 @@ def find_libreoffice() -> Path | None:
         candidates.extend(_engine_candidates(root))
     explicit = os.environ.get("QINGJIAN_LIBREOFFICE", "").strip().strip('"')
     if explicit:
-        candidates.append(Path(explicit).expanduser())
+        candidates.extend(_selected_engine_candidates(Path(explicit).expanduser()))
+    if sys.platform == "darwin":
+        for base in (Path("/Applications"), Path.home() / "Applications"):
+            candidates.append(base / "LibreOffice.app/Contents/MacOS/soffice")
     for variable in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
         if os.environ.get(variable):
             base = Path(os.environ[variable]) / "LibreOffice" / "program"
@@ -50,11 +66,11 @@ def find_libreoffice() -> Path | None:
             candidates.extend(
                 (base / "LibreOffice/program/soffice.com", base / "LibreOffice/program/soffice.exe")
             )
-    for name in ("soffice.com", "soffice.exe", "soffice", "libreoffice"):
+    for name in (("soffice", "libreoffice") if sys.platform == "darwin" else ("soffice.com", "soffice.exe", "soffice", "libreoffice")):
         if found := shutil.which(name):
             candidates.append(Path(found))
     for candidate in candidates:
-        if candidate.is_file():
+        if candidate.is_file() and (sys.platform != "darwin" or os.access(candidate, os.X_OK)):
             return candidate.resolve()
     return None
 
@@ -104,19 +120,33 @@ def _validate_docx(path: Path) -> None:
         raise RuntimeError("转换结果不是完整的 Word 文档，未保存输出。") from exc
 
 
+@contextlib.contextmanager
 def _open_pdf(path: Path, password: str | None = None):
+    """Keep callers using the raw document (including format_office) serialized."""
+    with PDFIUM_LOCK, _pdf_session(path, password) as document:
+        yield document
+
+
+@contextlib.contextmanager
+def _pdf_session(path: Path, password: str | None = None):
+    """Own a document. Callers lock each native operation between open and close."""
     import pypdfium2 as pdfium
 
     try:
-        document = pdfium.PdfDocument(str(path), password=password or None)
-        if len(document) < 1:
-            document.close()
-            raise ValueError("PDF 中没有可转换的页面。")
-        return document
+        with PDFIUM_LOCK:
+            document = pdfium.PdfDocument(str(path), password=password or None)
     except pdfium.PdfiumError as exc:
         if getattr(exc, "err_code", None) == 4 or "password" in str(exc).lower():
             raise ValueError("PDF 密码错误或文件需要密码，请输入正确的打开密码。") from exc
         raise ValueError("无法读取 PDF，文件可能已损坏或并非有效 PDF。") from exc
+    try:
+        with PDFIUM_LOCK:
+            if len(document) < 1:
+                raise ValueError("PDF 中没有可转换的页面。")
+        yield document
+    finally:
+        with PDFIUM_LOCK:
+            document.close()
 
 
 def _validate_pdf(path: Path) -> int:
@@ -348,7 +378,7 @@ def _conversion_workspace(parent: Path):
 
 
 def _terminate_process_tree(process: subprocess.Popen) -> None:
-    if process.poll() is not None:
+    if os.name == "nt" and process.poll() is not None:
         return
     if os.name == "nt":
         with contextlib.suppress(OSError, subprocess.SubprocessError):
@@ -414,7 +444,7 @@ def convert_office_to_pdf(source: Path, target: Path, options: dict | None = Non
     source = Path(source)
     if source.suffix.lower() in {".docx", ".xlsx", ".pptx"}:
         from zipfile import ZipFile
-        from xml.etree import ElementTree as ET
+        from .common import safe_xml_fromstring
         with ZipFile(source) as package:
             entries = package.infolist()
             if len(entries) > 30000 or sum(item.file_size for item in entries) > 512 * 1024 * 1024:
@@ -424,11 +454,57 @@ def convert_office_to_pdf(source: Path, target: Path, options: dict | None = Non
                 if name.endswith("vbaproject.bin") or "/externallinks/" in name:
                     raise ValueError("该Office文件包含宏或外部数据链接，请先另存为不含这些内容的本地副本再转换。")
                 if name.endswith(".rels"):
-                    relations = ET.fromstring(package.read(item))
+                    relations = safe_xml_fromstring(package.read(item))
                     for relation in relations:
                         if relation.get("TargetMode", "").lower() == "external" and not relation.get("Type", "").endswith("/hyperlink"):
                             raise ValueError("文件包含外部图片或数据链接，请先将内容保存到文件内部再转换。")
     return _convert_office(source, target, options, {".doc", ".docx", ".rtf", ".xlsx", ".pptx"}, {".pdf"})
+
+
+def _office_child_environment(engine: Path, workspace: Path) -> dict | None:
+    """Expose installed Mac fonts to headless LibreOffice without copying them.
+
+    Recent Mac engines select the fontconfig-based headless backend, whose
+    bundled defaults can omit macOS font directories. Keep the configuration
+    private to this conversion and its persistent cache in user-owned storage.
+    An existing explicit fontconfig configuration remains authoritative.
+    """
+    if sys.platform != "darwin":
+        return None
+    environment = os.environ.copy()
+    selected = environment.get("FONTCONFIG_FILE", "")
+    if selected:
+        configured = Path(selected).expanduser()
+        candidates = [configured]
+        if not configured.is_absolute():
+            candidates.extend(Path(folder).expanduser() / configured
+                              for folder in environment.get("FONTCONFIG_PATH", "").split(os.pathsep) if folder)
+        if any(path.is_file() for path in candidates):
+            return environment
+
+    from xml.etree import ElementTree as ET
+    configuration = Path(workspace) / "fontconfig"
+    configuration.mkdir(parents=True, exist_ok=True)
+    cache = user_cache_dir() / "fontconfig"
+    try:
+        cache.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        cache = configuration / "cache"
+        cache.mkdir(parents=True, exist_ok=True)
+    directories = [Path("/System/Library/Fonts"), Path("/System/Library/Assets"),
+                   Path("/System/Library/AssetsV2"), Path("/Library/Fonts"), Path.home() / "Library/Fonts"]
+    resources = Path(engine).resolve().parent.parent / "Resources/fonts"
+    if resources.is_dir():
+        directories.append(resources)
+    fontconfig = ET.Element("fontconfig")
+    for directory in dict.fromkeys(directories):
+        ET.SubElement(fontconfig, "dir").text = str(directory)
+    ET.SubElement(fontconfig, "cachedir").text = str(cache)
+    path = configuration / "fonts.conf"
+    path.write_text('<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">\n' +
+                    ET.tostring(fontconfig, encoding="unicode"), encoding="utf-8")
+    environment.update(FONTCONFIG_FILE=str(path), FONTCONFIG_PATH=str(configuration))
+    return environment
 
 
 def _convert_office(source, target, options, source_types, target_types, *, filter_name=None, input_filter=None):
@@ -436,11 +512,19 @@ def _convert_office(source, target, options, source_types, target_types, *, filt
     source, target = _validate_paths(source, target, source_types, target_types)
     timeout = _positive_number(options.get("timeout", 120), "转换超时时间")
     selected = options.get("libreoffice_path")
-    engine = Path(str(selected).strip('"')).expanduser() if selected else find_libreoffice()
+    if selected:
+        selected_path = Path(str(selected).strip('"')).expanduser()
+        if selected_path.is_file() and selected_path.name.lower() not in {"soffice", "soffice.exe", "soffice.com", "libreoffice"}:
+            raise ValueError("指定的转换引擎文件名无效，仅允许选择 LibreOffice 的 soffice 程序。")
+        engine = next((path for path in _selected_engine_candidates(selected_path) if path.is_file()), None)
+        if engine is not None and engine.name.lower() not in {"soffice", "soffice.exe", "soffice.com", "libreoffice"}:
+            raise ValueError("指定的转换引擎文件名无效，仅允许选择 LibreOffice 的 soffice 程序。")
+    else:
+        engine = find_libreoffice()
     if engine is None or not engine.is_file():
         raise FileNotFoundError(
-            "未找到 LibreOffice 转换引擎。请将引擎放入程序目录 engines\\LibreOffice，"
-            "或在设置中选择 soffice.com / soffice.exe。"
+            "未找到 LibreOffice 转换引擎。请重新运行源码启动器补齐，"
+            "或在设置中选择 LibreOffice 的 soffice 程序。"
         )
     warnings: list[str] = []
     staged_output: Path | None = None
@@ -470,6 +554,9 @@ def _convert_office(source, target, options, source_types, target_types, *, filt
             if input_filter:
                 command.insert(-1, "--infilter=" + input_filter)
             launch: dict[str, Any] = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+            child_environment = _office_child_environment(engine, temporary_path)
+            if child_environment is not None:
+                launch["env"] = child_environment
             if os.name == "nt":
                 startup = subprocess.STARTUPINFO()
                 startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
@@ -586,22 +673,15 @@ def _next_section(document, previous_image_paragraph):
 
 
 def _render_page(pdf_page, path: Path, dpi: int) -> None:
-    width, height = pdf_page.get_size()
-    if width * height * (dpi / 72) ** 2 > 100_000_000:
-        raise ValueError("此 PDF 页面过大，请降低图片清晰度后重试。")
-    bitmap = pdf_page.render(scale=dpi / 72)
-    try:
-        image = bitmap.to_pil()
-        try:
-            rgb = image.convert("RGB")
-            try:
-                rgb.save(path, "PNG")
-            finally:
-                rgb.close()
-        finally:
-            image.close()
-    finally:
-        bitmap.close()
+    with PDFIUM_LOCK:
+        width, height = pdf_page.get_size()
+        if width * height * (dpi / 72) ** 2 > 100_000_000:
+            raise ValueError("此 PDF 页面过大，请降低图片清晰度后重试。")
+        with contextlib.closing(pdf_page.render(scale=dpi / 72)) as bitmap:
+            with bitmap.to_pil() as image:
+                rgb = image.convert("RGB")
+    with rgb:
+        rgb.save(path, "PNG")
 
 
 def _add_page_image(document, path: Path, section):
@@ -759,8 +839,9 @@ def pdf_to_word(source: Path, target: Path, options: dict) -> dict:
     ensure_cancel(cancel)
     source, target = _validate_paths(source, target, {".pdf"}, {".docx"})
     mode = options.get("pdf_mode", "text")
-    if not isinstance(mode, str) or mode not in {"text", "appearance"}:
-        raise ValueError("PDF 转 Word 模式必须为 text（可编辑）或 appearance（保留版式）。")
+    if not isinstance(mode, str) or mode not in {"text", "preserve", "official", "appearance"}:
+        raise ValueError("PDF 转 Word 模式必须为 text（可编辑）、preserve（保留原格式）、official（公文布局）或 appearance（整页图片）。")
+    use_ocr = bool(options.get("use_ocr", False))
     dpi_value = _positive_number(options.get("dpi", 144), "图片清晰度")
     if dpi_value != int(dpi_value) or not 72 <= dpi_value <= 600:
         raise ValueError("图片清晰度必须为 72 至 600 的整数 DPI。")
@@ -771,6 +852,10 @@ def pdf_to_word(source: Path, target: Path, options: dict) -> dict:
     warnings: list[str] = []
     if mode == "text":
         warnings.append("可编辑模式按阅读顺序重排文字和表格，复杂版式可能需要手动调整。")
+    elif mode == "preserve":
+        warnings.append("保留原格式模式会尽量还原字号、加粗、颜色、对齐、缩进与自然段；极复杂多栏版式请转换后复核。")
+    elif mode == "official":
+        warnings.append("已按公文布局（GB/T 9704 规范）重排页面、标题与正文；印章页、附件分页及专用字体请在 Word 中复核。")
     document = Document()
     normal = document.styles["Normal"]
     normal.font.name = "Calibri"
@@ -780,14 +865,15 @@ def pdf_to_word(source: Path, target: Path, options: dict) -> dict:
     if fonts is None:
         fonts = OxmlElement("w:rFonts")
         normal.element.get_or_add_rPr().append(fonts)
-    fonts.set(qn("w:eastAsia"), "宋体")
+    fonts.set(qn("w:eastAsia"), default_document_font("宋体"))
     with tempfile.TemporaryDirectory(prefix=".qingjian-convert-", dir=target.parent) as temporary:
         temporary_path = Path(temporary)
-        with _open_pdf(source, password) as pdf:
-            page_count = len(pdf)
+        with _pdf_session(source, password) as pdf:
+            with PDFIUM_LOCK:
+                page_count = len(pdf)
             with contextlib.ExitStack() as stack:
                 plumber = None
-                if mode == "text":
+                if mode in {"text", "preserve", "official"}:
                     import pdfplumber
                     try:
                         plumber = stack.enter_context(pdfplumber.open(source, password=password or None))
@@ -800,9 +886,11 @@ def pdf_to_word(source: Path, target: Path, options: dict) -> dict:
                     ensure_cancel(cancel)
                     section = document.sections[0] if index == 0 else _next_section(document, previous_image)
                     previous_image = None
-                    pdf_page = pdf[index]
+                    with PDFIUM_LOCK:
+                        pdf_page = pdf[index]
                     try:
-                        width, height = pdf_page.get_size()
+                        with PDFIUM_LOCK:
+                            width, height = pdf_page.get_size()
                         margin = min(14.1732 if mode == "appearance" else 28.3465, width / 10, height / 10)
                         _configure_section(section, width, height, margin)
                         rendered = temporary_path / f"page-{index + 1}.png"
@@ -821,15 +909,29 @@ def pdf_to_word(source: Path, target: Path, options: dict) -> dict:
                         )
                         if visible_box != page.bbox and visible_box[2] > visible_box[0] and visible_box[3] > visible_box[1]:
                             page = page.crop(visible_box)
-                        words = page.extract_words(x_tolerance=3, y_tolerance=3, keep_blank_chars=False)
+                        extra_attrs = ["fontname", "size", "non_stroking_color"] if mode in {"preserve", "official"} else []
+                        words = page.extract_words(x_tolerance=3, y_tolerance=3, keep_blank_chars=False, extra_attrs=extra_attrs)
                         if not any(str(word.get("text", "")).strip() for word in words):
+                            if use_ocr:
+                                from .ocr_engine import OcrUnavailableError, ocr_image
+                                _render_page(pdf_page, rendered, max(dpi, 180))
+                                try:
+                                    ocr_text = ocr_image(rendered, cancel=cancel)
+                                    if ocr_text.strip():
+                                        for line_text in ocr_text.splitlines():
+                                            if line_text.strip():
+                                                document.add_paragraph(line_text.strip())
+                                        continue
+                                except OcrUnavailableError as exc:
+                                    warnings.append(f"第 {index + 1} 页离线 OCR 未执行：{exc}")
+                                    use_ocr = False
                             # A scanned page cannot become editable without OCR.
                             _configure_section(section, width, height, min(14.1732, width / 10, height / 10))
                             _render_page(pdf_page, rendered, dpi)
                             previous_image = _add_page_image(document, rendered, section)
                             warnings.append(
                                 f"第 {index + 1} 页未检测到可提取文字，已自动以整页图片保留；"
-                                "如需编辑文字，请先进行 OCR。"
+                                "如需编辑文字，请勾选可选离线 OCR。"
                             )
                             continue
                         tables = []
@@ -841,20 +943,33 @@ def pdf_to_word(source: Path, target: Path, options: dict) -> dict:
                         except Exception:
                             warnings.append(f"第 {index + 1} 页的表格未能识别，已保留其可提取文字。")
                         remaining_words = [word for word in words if not any(_in_box(word, box) for box, _ in tables)]
-                        events = _text_lines(remaining_words)
+                        if mode in {"preserve", "official"}:
+                            from .pdf_layout import add_rich_paragraph, extract_layout_events
+                            events = extract_layout_events(remaining_words, float(page.width), official_mode=(mode == "official"))
+                        else:
+                            events = _text_lines(remaining_words)
                         events.extend((float(box[1]), float(box[0]), "table", rows) for box, rows in tables)
-                        if page.images:
+                        if page.images and mode != "official":
                             _render_page(pdf_page, rendered, dpi)
                             events.extend(_image_events(page, rendered, temporary_path, index, warnings))
                         for _, _, kind, data in sorted(events, key=lambda item: (item[0], item[1])):
                             if kind == "text":
                                 document.add_paragraph(data)
+                            elif kind == "rich_text":
+                                if mode == "official":
+                                    document.add_paragraph(data["text"])
+                                else:
+                                    add_rich_paragraph(document, data)
                             elif kind == "table":
                                 _add_table(document, data)
                             else:
                                 _add_inline_image(document, data, section)
                     finally:
-                        pdf_page.close()
+                        with PDFIUM_LOCK:
+                            pdf_page.close()
+        if mode == "official":
+            from .pdf_layout import apply_official_layout_to_document
+            apply_official_layout_to_document(document, options)
         staged = temporary_path / "result.docx"
         document.save(staged)
         _validate_docx(staged)

@@ -8,8 +8,10 @@ Other mouse input always continues through CallNextHookEx.
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 import os
+
+if os.name == "nt":
+    from ctypes import wintypes
 
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QCursor

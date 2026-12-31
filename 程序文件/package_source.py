@@ -14,8 +14,9 @@ from bootstrap import DEPENDENCY_INSTALL_POLICY, load_manifest, requirements
 from build import verify_source_startup
 
 PROJECT = Path(__file__).resolve().parent
-WATER_CLOCK_EXE = "qingjian/assets/waterclock/WaterflowClock.exe"
 EXCLUDED = {"__pycache__", ".pytest_cache", ".git", ".venv", "venv", "build", "dist", "engines", ".mypy_cache"}
+EXCLUDED_PREFIXES = (".env-", "pytest-cache-files-", "pytest-of-", ".phase-tmp",
+                     ".phase_tables_", ".pytest_search_tmp", "tmp__")
 ROOT_ENTRIES = {"启动青简工具箱.exe", "使用说明.txt", "程序文件"}
 
 
@@ -47,11 +48,11 @@ def source_files(project):
             continue
         if relative.as_posix() == "config/startup-selection.json":
             continue
-        if relative.as_posix() == 'cmd-package.json':
+        if relative.as_posix() in {'cmd-package.json', 'build-metadata.json'}:
             continue  # Generated per distribution mode, never copied as input.
         if not light_support_file(relative):
             continue
-        if any(part in EXCLUDED or part.startswith(".env-") for part in relative.parts):
+        if any(part in EXCLUDED or part.startswith(EXCLUDED_PREFIXES) for part in relative.parts):
             continue
         attributes = path.lstat().st_file_attributes if os.name == "nt" else 0
         if path.is_symlink() or attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
@@ -63,6 +64,8 @@ def source_files(project):
 
 
 def package(project=PROJECT, output=None, *, entry_mode="exe"):
+    from build_cmd import build_metadata
+
     project = Path(project).resolve()
     verify_source_startup(project, require_exe=entry_mode != 'cmd')
     load_manifest(project)
@@ -89,10 +92,10 @@ def package(project=PROJECT, output=None, *, entry_mode="exe"):
         staged = Path(temporary) / "source.zip"
         with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
             for path in source_files(project):
-                data = path.read_bytes()
-                relative = path.relative_to(project).as_posix()
-                if entry_mode == "cmd" and path.suffix.lower() == ".exe" and relative != WATER_CLOCK_EXE:
+                if entry_mode == "cmd" and path.suffix.lower() == ".exe":
                     continue
+                relative = path.relative_to(project).as_posix()
+                data = path.read_bytes()
                 # Both release types expose the same three root entries. The
                 # launcher also lives inside the source tree for direct main.py
                 # first-run setup and reproducible development builds.
@@ -114,6 +117,12 @@ def package(project=PROJECT, output=None, *, entry_mode="exe"):
                 archive.writestr(name, marker)
                 inventory.append({'name': name, 'source': None, 'bytes': len(marker),
                                   'sha256': hashlib.sha256(marker).hexdigest()})
+            info = build_metadata(project, version, 'source')
+            data = json.dumps(info, ensure_ascii=False, indent=2).encode('utf-8')
+            name = project.name + '/程序文件/build-metadata.json'
+            archive.writestr(name, data)
+            inventory.append({'name': name, 'source': None, 'bytes': len(data),
+                              'sha256': hashlib.sha256(data).hexdigest()})
         with zipfile.ZipFile(staged) as archive:
             if set(archive.namelist()) != {row["name"] for row in inventory}:
                 raise RuntimeError("源码ZIP成员不一致。")

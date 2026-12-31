@@ -31,7 +31,7 @@ class CompactInputUITests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(dir=os.environ.get("QINGJIAN_TEST_TMPDIR"))
         self.root = Path(self.temporary.name)
-        self.window = Window()
+        self.window = Window(data_path=self.root / "profile.json")
         self.window.show()
         self.pump()
 

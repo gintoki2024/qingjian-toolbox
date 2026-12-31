@@ -13,6 +13,20 @@ from .common import ensure_cancel
 
 IMAGES = {'.jpg', '.jpeg', '.png', '.webp', '.bmp', '.tif', '.tiff', '.gif', '.ico', '.avif', '.jp2', '.j2k', '.heic', '.heif'}
 IMAGE_OUTPUTS = {'.jpg', '.png', '.webp', '.bmp', '.tiff', '.gif', '.ico', '.avif', '.jp2'}
+_VERIFIED_NATIVE_COMPONENTS: set[str] = set()
+
+
+def _verify_deferred_component(component_name: str, root: Path) -> None:
+    if os.environ.get('QINGJIAN_OFFLINE_VERIFY_DEFERRED') != '1' or component_name in _VERIFIED_NATIVE_COMPONENTS:
+        return
+    try:
+        import startup_native
+        manifest = startup_native.load_manifest(Path(__file__).resolve().parents[2])
+        if not startup_native._complete(root, manifest['components'][component_name]):
+            raise ValueError('文件缺失或校验值不匹配')
+    except Exception as error:
+        raise RuntimeError(f'{component_name} 组件完整性校验失败，请运行 --verify-all 或重新解压完整运行包。') from error
+    _VERIFIED_NATIVE_COMPONENTS.add(component_name)
 
 
 def support_root():
@@ -22,24 +36,40 @@ def support_root():
     return next((p for p in candidates if p.is_dir()), candidates[0])
 
 
+def _engine_relatives(relative):
+    """Keep the component-root contract stable across native payloads."""
+    if sys.platform == 'darwin':
+        return {
+            '7zip/7z.exe': ('7zip/7zz', '7zip/7z'),
+            'Ghostscript/bin/gswin64c.exe': ('Ghostscript/bin/gs',),
+            'OFD/runtime/bin/java.exe': ('OFD/runtime/bin/java', 'OFD/runtime/Contents/Home/bin/java'),
+        }.get(str(relative).replace('\\', '/'), (relative,))
+    return (relative,)
+
+
 def engine(relative):
     parts = Path(relative).parts
     if not parts or Path(relative).is_absolute() or '..' in parts:
         raise RuntimeError('离线转换组件路径无效。')
-    target = support_root() / relative
+    root = support_root() / parts[0]
     # Source startup supplies only complete, hash-checked components. The
     # portable build always uses its own payload and ignores outside overrides.
     if not getattr(sys, 'frozen', False):
         try:
             configured = json.loads(os.environ.get('QINGJIAN_NATIVE_COMPONENTS', '{}'))
-            root = configured.get(parts[0]) if isinstance(configured, dict) else None
-            if isinstance(root, str) and Path(root).is_absolute():
-                target = Path(root).joinpath(*parts[1:])
+            selected = configured.get(parts[0]) if isinstance(configured, dict) else None
+            if isinstance(selected, str) and Path(selected).is_absolute():
+                root = Path(selected)
         except ValueError:
             pass
-    if not target.is_file():
-        raise RuntimeError('缺少离线转换组件，请重新运行源码启动器自动补齐，或重新解压完整运行包：' + str(relative))
-    return target
+    _verify_deferred_component(parts[0], root)
+    for candidate in _engine_relatives(relative):
+        target = root.joinpath(*Path(candidate).parts[1:])
+        if target.is_file():
+            if sys.platform == 'darwin' and target.suffix != '.jar' and not os.access(target, os.X_OK):
+                raise RuntimeError('转换组件没有执行权限，请重新运行源码启动器检查：' + str(target))
+            return target
+    raise RuntimeError('缺少离线转换组件，请重新运行源码启动器自动补齐，或重新解压完整运行包：' + str(relative))
 
 
 def run_engine(args, cancel=None, timeout=180, cwd=None):
@@ -49,8 +79,16 @@ def run_engine(args, cancel=None, timeout=180, cwd=None):
     env = os.environ.copy()
     for key in ('JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS', 'CLASSPATH'):
         env.pop(key, None)
-    windows = Path(os.environ.get('WINDIR', 'C:/Windows'))
-    env['PATH'] = os.pathsep.join([str(Path(args[0]).parent), str(windows / 'System32'), str(windows)])
+    if os.name == 'nt':
+        windows = Path(os.environ.get('WINDIR', 'C:/Windows'))
+        system_paths = [str(windows / 'System32'), str(windows)]
+    else:
+        system_paths = ['/usr/bin', '/bin', '/usr/sbin', '/sbin']
+        # Never let external library injection select another conversion
+        # runtime. The selected component keeps its own relative rpaths.
+        for key in ('DYLD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'LD_LIBRARY_PATH', 'LD_PRELOAD'):
+            env.pop(key, None)
+    env['PATH'] = os.pathsep.join([str(Path(args[0]).parent), *system_paths])
     flags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP | 0x00000004) if os.name == 'nt' else 0
     process = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags,
@@ -81,6 +119,30 @@ def run_engine(args, cancel=None, timeout=180, cwd=None):
         raise
     finally:
         _close_windows_job(job)
+
+
+def _ghostscript_resource_options(executable):
+    """Point the privately extracted MacTeX engine at its own resources.
+
+    GS_LIB locates initialization scripts but does not relocate Ghostscript's
+    compiled-in Resource and ICC defaults. Do not read a system installation's
+    resources or silently use another installed version.
+    """
+    if sys.platform != 'darwin':
+        return []
+    versions = Path(executable).parent.parent / 'share/ghostscript'
+    try:
+        candidates = [base for base in versions.iterdir()
+                      if base.is_dir() and not base.is_symlink()
+                      and (base / 'Resource/Init/gs_init.ps').is_file()
+                      and (base / 'iccprofiles/default_rgb.icc').is_file()]
+    except OSError as exc:
+        raise RuntimeError('Ghostscript 本地资源不完整，请重新运行源码启动器检查。') from exc
+    if len(candidates) != 1:
+        raise RuntimeError('Ghostscript 本地资源缺失或版本不唯一，请重新运行源码启动器检查。')
+    base = candidates[0]
+    return ['-sGenericResourceDir=' + str(base / 'Resource') + '/',
+            '-sICCProfilesDir=' + str(base / 'iccprofiles') + '/']
 
 
 def image_convert(source, target, options=None):
@@ -177,7 +239,7 @@ def vector_convert(source, target, options=None):
         gs = engine('Ghostscript/bin/gswin64c.exe')
         device = 'pdfwrite' if out == '.pdf' else 'pngalpha'
         native_target = target if out == '.pdf' else target.with_name(target.stem + '.render-%04d.png')
-        run_engine([gs, '-dSAFER', '-dBATCH', '-dNOPAUSE', '-dEPSCrop', '-r144', '-sDEVICE=' + device,
+        run_engine([gs, *_ghostscript_resource_options(gs), '-dSAFER', '-dBATCH', '-dNOPAUSE', '-dEPSCrop', '-r144', '-sDEVICE=' + device,
                     '-sOutputFile=' + str(native_target), source], cancel)
         if out == '.pdf':
             outputs = [str(target)]

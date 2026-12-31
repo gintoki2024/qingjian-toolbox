@@ -10,18 +10,34 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QHBoxLayout, QLabel, QPushButton,
+    QApplication, QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QPushButton,
     QSlider, QVBoxLayout, QWidget,
 )
 from shiboken6 import isValid
 
 from .icons import bind_window_icon
+from .theme import build_stylesheet
+from .theme_tokens import normalize_theme
 
 
 def opacity_value(value):
     if isinstance(value, bool) or not isinstance(value, (float, int)):
         return 1.0
     return min(1.0, max(.5, float(value))) if math.isfinite(value) else 1.0
+
+
+def theme_value(value):
+    return normalize_theme(value)
+
+
+def _wide_geometry(value):
+    # Reject bools and overflowing coordinates before constructing a Qt QRect.
+    if (isinstance(value, (list, tuple)) and len(value) == 4
+            and all(type(n) is int and -(2**31) <= n < 2**31 for n in value)
+            and value[2] >= 640 and value[3] >= 480
+            and value[0] + value[2] <= 2**31 and value[1] + value[3] <= 2**31):
+        return list(value)
+    return None
 
 
 class AppearanceController(QObject):
@@ -33,6 +49,9 @@ class AppearanceController(QObject):
         self.path = Path(path) if path else None
         self.opacity = 1.0
         self.snap_enabled = True
+        self.theme = "light"
+        self.window_mode = "wide"
+        self.wide_geometry = None
         self.last_error = ""
         self._windows = weakref.WeakSet()
         self._closed = False
@@ -44,12 +63,21 @@ class AppearanceController(QObject):
         app = QApplication.instance()
         if app is None:
             raise RuntimeError("请先创建界面应用。")
+        if self.theme != "light":
+            app.setStyleSheet(build_stylesheet(self.theme))
         app.installEventFilter(self)
         app.aboutToQuit.connect(self.shutdown)
 
     @property
     def settings(self):
-        return {"opacity": self.opacity, "snap_enabled": self.snap_enabled}
+        data = {"opacity": self.opacity, "snap_enabled": self.snap_enabled}
+        if self.theme != "light":
+            data["theme"] = self.theme
+        if self.window_mode != "wide" or self.wide_geometry is not None:
+            data["window_mode"] = self.window_mode
+        if self.wide_geometry is not None:
+            data["wide_geometry"] = self.wide_geometry.copy()
+        return data
 
     def _load(self):
         if self.path is None or not self.path.exists():
@@ -64,6 +92,9 @@ class AppearanceController(QObject):
             self.snap_enabled = data.get("snap_enabled", True)
             if type(self.snap_enabled) is not bool:
                 self.snap_enabled = True
+            self.theme = theme_value(data.get("theme", "light"))
+            self.window_mode = "compact" if data.get("window_mode") == "compact" else "wide"
+            self.wide_geometry = _wide_geometry(data.get("wide_geometry"))
         except (OSError, ValueError, TypeError, RecursionError) as exc:
             self.last_error = "外观设置未能读取，当前使用默认外观：" + str(exc)
 
@@ -81,14 +112,26 @@ class AppearanceController(QObject):
             self.register(watched)
         return False
 
-    def update_settings(self, *, opacity=None, snap_enabled=None):
+    def update_settings(self, *, opacity=None, snap_enabled=None, theme=None,
+                        window_mode=None, wide_geometry=None):
         if self._closed:
             return
         new_opacity = self.opacity if opacity is None else opacity_value(opacity)
         new_snap = self.snap_enabled if snap_enabled is None else bool(snap_enabled)
-        if new_opacity == self.opacity and new_snap == self.snap_enabled:
+        new_theme = self.theme if theme is None else theme_value(theme)
+        new_mode = window_mode if window_mode in ("wide", "compact") else self.window_mode
+        new_geometry = _wide_geometry(wide_geometry) or self.wide_geometry
+        if (new_opacity == self.opacity and new_snap == self.snap_enabled
+                and new_theme == self.theme and new_mode == self.window_mode
+                and new_geometry == self.wide_geometry):
             return
-        self.opacity, self.snap_enabled = new_opacity, new_snap
+        theme_changed = new_theme != self.theme
+        self.opacity, self.snap_enabled, self.theme = new_opacity, new_snap, new_theme
+        self.window_mode, self.wide_geometry = new_mode, new_geometry
+        if theme_changed:
+            app = QApplication.instance()
+            if app is not None:
+                app.setStyleSheet(build_stylesheet(self.theme))
         for window in list(self._windows):
             if isValid(window):
                 self.register(window)
@@ -110,6 +153,8 @@ class AppearanceController(QObject):
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(staged, self.path)
+            from .core.secure_store import restrict_private_file
+            restrict_private_file(self.path)
             self.last_error = ""
             return True
         except (OSError, ValueError) as exc:
@@ -142,13 +187,25 @@ class AppearanceDialog(QDialog):
         self.setWindowTitle("外观与窗口吸附")
         bind_window_icon(self, "toolbox")
         self.setObjectName("workspace")
-        self.resize(430, 330)
+        self.resize(430, 390)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 22, 24, 20)
         layout.setSpacing(14)
         heading = QLabel("让窗口更适合你的桌面")
         heading.setObjectName("cardTitle")
         layout.addWidget(heading)
+        theme_row = QHBoxLayout()
+        theme_label = QLabel("界面主题")
+        self.theme_combo = QComboBox()
+        self.theme_combo.addItem("浅色主题（默认）", "light")
+        self.theme_combo.addItem("深色主题（护眼）", "dark")
+        self.theme_combo.setAccessibleName("界面主题，浅色或深色")
+        self.theme_combo.currentIndexChanged.connect(
+            lambda _: controller.update_settings(theme=self.theme_combo.currentData())
+        )
+        theme_row.addWidget(theme_label)
+        theme_row.addWidget(self.theme_combo, 1)
+        layout.addLayout(theme_row)
         self.value_label = QLabel()
         layout.addWidget(self.value_label)
         self.opacity_slider = QSlider(Qt.Orientation.Horizontal)
@@ -178,7 +235,7 @@ class AppearanceDialog(QDialog):
         layout.addStretch(1)
         actions = QHBoxLayout()
         reset = QPushButton("恢复默认")
-        reset.clicked.connect(lambda: controller.update_settings(opacity=1.0, snap_enabled=True))
+        reset.clicked.connect(lambda: controller.update_settings(opacity=1.0, snap_enabled=True, theme="light"))
         actions.addWidget(reset)
         actions.addStretch(1)
         done = QPushButton("完成")
@@ -202,3 +259,7 @@ class AppearanceDialog(QDialog):
             self.opacity_slider.setValue(value)
         with QSignalBlocker(self.snap_check):
             self.snap_check.setChecked(settings["snap_enabled"])
+        selected_theme = settings.get("theme", "light")
+        index = self.theme_combo.findData(selected_theme)
+        with QSignalBlocker(self.theme_combo):
+            self.theme_combo.setCurrentIndex(max(0, index))

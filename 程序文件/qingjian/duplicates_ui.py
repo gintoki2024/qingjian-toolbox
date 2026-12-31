@@ -134,29 +134,12 @@ class DuplicatesDialog(QDialog):
         self.setWindowTitle("重复文件查找与整理 · 青简工具箱")
         bind_window_icon(self, "duplicates")
         self.setObjectName("duplicatesWindow")
-        self.setStyleSheet("""
-            QTreeWidget#duplicatesTree {
-                background: #ffffff; alternate-background-color: #fafbfe;
-                border: 1px solid #dce1eb; border-radius: 14px; padding: 8px;
-                outline: 0;
-            }
-            QTreeWidget#duplicatesTree::item { min-height: 30px; padding: 3px 2px; border-radius: 6px; }
-            QTreeWidget#duplicatesTree::item:hover { background: #f5f4fe; }
-            QTreeWidget#duplicatesTree::item:selected { background: #eeecff; color: #564add; }
-            QTreeWidget#duplicatesTree QHeaderView::section {
-                background: #f8f9fc; color: #6c768b; border: 0;
-                border-bottom: 1px solid #dce1eb; padding: 10px 6px; font-weight: 600;
-            }
-            QPlainTextEdit#duplicateDetails {
-                background: #ffffff; border: 1px solid #dce1eb;
-                border-radius: 14px; padding: 10px;
-            }
-        """)
         self.resize(1100, 660)
         self.setMinimumSize(700, 450)
         self.sources = [Path(path) for path in sources]
         self.options = dict(options)
         self.execution_available = execution_available or (lambda: True)
+        self.scan_available = None
         self.session = DuplicateSession(DuplicateScan())
         self.worker = None
         self._operation = ""
@@ -259,10 +242,14 @@ class DuplicatesDialog(QDialog):
     def is_busy(self):
         return self.worker is not None
 
-    def _execution_allowed(self):
+    def is_write_busy(self):
+        return self.worker is not None and self._operation != "scan"
+
+    def _execution_allowed(self, *, readonly: bool = False):
         if self.is_busy():
             return False
-        if not self.execution_available():
+        predicate = self.scan_available if (readonly and self.scan_available is not None) else self.execution_available
+        if not predicate():
             QMessageBox.information(self, "请稍候", "另有任务正在运行，请等待任务结束后再扫描或整理重复文件。")
             return False
         return True
@@ -287,7 +274,7 @@ class DuplicatesDialog(QDialog):
         worker.start()
 
     def start_scan(self):
-        if not self._execution_allowed():
+        if not self._execution_allowed(readonly=True):
             return False
         if not self.sources:
             QMessageBox.information(self, "请选择范围", "请先在工具页选择需要查重的文件或文件夹。")

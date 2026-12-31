@@ -1,4 +1,4 @@
-"""Screen-relative geometry for the small, side-by-side office window.
+"""Screen-relative geometry for the workbench and compact office window.
 
 All values are Qt logical pixels; callers must use QScreen.availableGeometry()
 without multiplying by devicePixelRatio().  The returned QRect is the client
@@ -32,6 +32,21 @@ def _margins(frame_margins: QMargins | None) -> tuple[int, int, int, int]:
         frame_margins.left(), frame_margins.top(),
         frame_margins.right(), frame_margins.bottom(),
     ))
+
+
+def wide_window_geometry(
+    available: QRect, frame_margins: QMargins | None = None,
+) -> QRect:
+    """Center the complete workbench frame, leaving room around its edges."""
+    screen = _screen_rect(available)
+    left, top, right, bottom = _margins(frame_margins)
+    width = max(left + right + 1, min(1080, screen.width() - 48))
+    height = max(top + bottom + 1, min(700, screen.height() - 60))
+    return QRect(
+        screen.x() + max(0, (screen.width() - width) // 2) + left,
+        screen.y() + max(0, (screen.height() - height) // 2) + top,
+        width - left - right, height - top - bottom,
+    )
 
 
 def compact_window_geometry(

@@ -8,12 +8,14 @@ Windows never falls back to default python/executable icons.
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 import os
 import struct
 import sys
 import tempfile
 from pathlib import Path
+
+if sys.platform == "win32":
+    from ctypes import wintypes
 
 from PySide6.QtCore import QBuffer, QEvent, QIODevice, QObject, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import (
@@ -21,6 +23,7 @@ from PySide6.QtGui import (
     QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient,
 )
 from PySide6.QtWidgets import QApplication, QWidget
+from .platform_support import ui_font_family
 
 ICON_SIZES: tuple[int, ...] = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 ICO_FILE_SIZES: tuple[int, ...] = (16, 24, 32, 48, 64, 128, 256)
@@ -43,7 +46,7 @@ _ICON_VERSION = "v3"
 
 
 def _ui_font(pixel_size: int, weight: QFont.Weight = QFont.Weight.Bold) -> QFont:
-    font = QFont("Microsoft YaHei UI")
+    font = QFont(ui_font_family())
     font.setPixelSize(max(8, int(round(pixel_size))))
     font.setWeight(weight)
     return font
@@ -840,4 +843,84 @@ def bind_window_icon(widget: QWidget, kind: str = "toolbox") -> QIcon:
         widget._qj_icon_filter_installed = True
     if widget.isVisible():
         apply_native_window_icon(widget, kind)
+    return icon_obj
+
+
+def sidebar_nav_icon(kind: str, size: int = 16, color: str = "#6b7394") -> QIcon:
+    """Render crisp minimal vector line-art icons for sidebar navigation."""
+    cache_key = f"nav:{kind}:{size}:{color}"
+    if cache_key in _ICON_CACHE:
+        return _ICON_CACHE[cache_key]
+    px = max(16, int(size) * 2)
+    pix = QPixmap(px, px)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(QColor(color), max(1.6, px * 0.085))
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    s = float(px)
+    m = s * 0.16
+    u = s - 2 * m
+    if kind == "home":
+        poly = QPolygonF([QPointF(m, m + u * 0.45), QPointF(s / 2, m), QPointF(s - m, m + u * 0.45)])
+        painter.drawPolyline(poly)
+        painter.drawRoundedRect(QRectF(m + u * 0.16, m + u * 0.42, u * 0.68, u * 0.56), s * 0.08, s * 0.08)
+    elif kind == "doc":
+        painter.drawRoundedRect(QRectF(m + u * .1, m, u * .8, u), 3, 3)
+        for y in (.32, .55, .78):
+            painter.drawLine(QPointF(m + u * .28, m + u * y), QPointF(m + u * .72, m + u * y))
+    elif kind == "table":
+        painter.drawRoundedRect(QRectF(m, m + u * .1, u, u * .8), 3, 3)
+        painter.drawLine(QPointF(m, m + u * .4), QPointF(m + u, m + u * .4))
+        painter.drawLine(QPointF(m + u * .4, m + u * .4), QPointF(m + u * .4, m + u * .9))
+    elif kind == "media":
+        painter.drawRoundedRect(QRectF(m, m + u * .1, u, u * .8), 3, 3)
+        painter.drawPoint(QPointF(m + u * .3, m + u * .35))
+        painter.drawPolyline(QPolygonF([QPointF(m + u * .2, m + u * .9),
+                                        QPointF(m + u * .67, m + u * .43), QPointF(m + u, m + u * .76)]))
+    elif kind == "file":
+        painter.drawPolygon(QPolygonF([QPointF(m + u * x, m + u * y) for x, y in
+                                       ((0, .14), (.36, .14), (.54, .3), (1, .3), (1, .9), (0, .9))]))
+    elif kind == "workflow":
+        for x, y in ((0, 0), (.6, .6)):
+            painter.drawRoundedRect(QRectF(m + u * x, m + u * y, u * .4, u * .4), 2, 2)
+        painter.drawPolyline(QPolygonF([QPointF(m + u * .4, m + u * .2),
+                                        QPointF(m + u * .8, m + u * .2), QPointF(m + u * .8, m + u * .6)]))
+    elif kind == "catalog":
+        gap = u * 0.12
+        cell = (u - gap) / 2
+        for r in range(2):
+            for c in range(2):
+                painter.drawRoundedRect(QRectF(m + c * (cell + gap), m + r * (cell + gap), cell, cell), s * 0.08, s * 0.08)
+    elif kind == "presets":
+        painter.drawRoundedRect(QRectF(m + u * 0.12, m, u * 0.76, u), s * 0.1, s * 0.1)
+        painter.drawLine(QPointF(m + u * 0.30, m + u * 0.34), QPointF(m + u * 0.70, m + u * 0.34))
+        painter.drawLine(QPointF(m + u * 0.30, m + u * 0.62), QPointF(m + u * 0.62, m + u * 0.62))
+    elif kind == "history":
+        painter.drawEllipse(QRectF(m, m, u, u))
+        painter.drawLine(QPointF(s / 2, m + u * 0.24), QPointF(s / 2, s / 2))
+        painter.drawLine(QPointF(s / 2, s / 2), QPointF(m + u * 0.72, m + u * 0.64))
+    elif kind == "clock":
+        painter.drawEllipse(QRectF(m, m + u * 0.08, u, u * 0.92))
+        painter.drawLine(QPointF(s / 2, m + u * 0.28), QPointF(s / 2, m + u * 0.54))
+        painter.drawLine(QPointF(s / 2, m + u * 0.54), QPointF(m + u * 0.72, m + u * 0.54))
+        painter.drawLine(QPointF(m + u * 0.32, m), QPointF(m + u * 0.68, m))
+    elif kind == "appearance":
+        painter.drawEllipse(QRectF(m + u * 0.12, m + u * 0.12, u * 0.76, u * 0.76))
+        painter.setBrush(QColor(color))
+        painter.drawPie(QRectF(m + u * 0.12, m + u * 0.12, u * 0.76, u * 0.76), 90 * 16, 180 * 16)
+    elif kind == "help":
+        painter.drawEllipse(QRectF(m, m, u, u))
+        painter.drawLine(QPointF(s / 2, m + u * 0.44), QPointF(s / 2, m + u * 0.74))
+        painter.drawPoint(QPointF(s / 2, m + u * 0.27))
+    elif kind == "theme":
+        painter.drawArc(QRectF(m + u * 0.08, m + u * 0.08, u * 0.84, u * 0.84), 35 * 16, 250 * 16)
+        painter.drawArc(QRectF(m + u * 0.30, m + u * 0.04, u * 0.66, u * 0.66), 195 * 16, 110 * 16)
+    painter.end()
+    pix.setDevicePixelRatio(2.0)
+    icon_obj = QIcon(pix)
+    _ICON_CACHE[cache_key] = icon_obj
     return icon_obj

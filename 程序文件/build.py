@@ -64,12 +64,6 @@ def export_licenses(project: Path, bundle: Path):
     licenses = bundle / "licenses"
     licenses.mkdir(exist_ok=True)
     shutil.copy2(project / "第三方组件说明.txt", licenses / "第三方组件说明.txt")
-    for name in ("LICENSE.txt", "来源.json"):
-        source = project / "lunar_python" / name
-        if source.is_file():
-            target = licenses / "lunar_python" / name
-            target.parent.mkdir(exist_ok=True)
-            shutil.copy2(source, target)
     python_license = Path(sys.base_prefix) / "LICENSE.txt"
     if python_license.is_file():
         shutil.copy2(python_license, licenses / "Python-LICENSE.txt")
@@ -91,11 +85,6 @@ def export_licenses(project: Path, bundle: Path):
                     target = licenses / name / Path(str(file).replace("..", "_"))
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(source, target)
-    calendar_origin = project / "lunar_python" / "来源.json"
-    if calendar_origin.is_file():
-        calendar = json.loads(calendar_origin.read_text(encoding="utf-8"))
-        inventory.append({"name": calendar["name"], "version": calendar["version"], "home": calendar["upstream"],
-                          "license": calendar["license"], "vendored_unmodified": True, "source_sha256": calendar["sha256"]})
     (licenses / "组件版本.json").write_text(json.dumps(inventory, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -127,7 +116,6 @@ def main():
                "--collect-data", "pptx", "--collect-all", "pillow_heif",
                "--collect-submodules", "extract_msg", "--collect-data", "tzdata",
                "--collect-data", "icalendar", "--hidden-import", "PySide6.QtSvg",
-               "--add-data", f"{project / 'qingjian/assets/waterclock/WaterflowClock.exe'};qingjian/assets/waterclock",
                "--exclude-module", "PySide6.QtWebEngineCore", "--exclude-module", "PySide6.QtQml",
                str(project / "main.py")]
     # Build hosts may expose Poppler/LibreOffice DLLs on PATH. Their versioned

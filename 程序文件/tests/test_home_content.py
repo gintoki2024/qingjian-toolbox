@@ -1,5 +1,4 @@
-"""Home files are bounded and read-only; notebook previews cannot consume alerts."""
-from datetime import datetime, timedelta
+"""Home files are bounded and read-only."""
 import json
 import os
 from pathlib import Path
@@ -10,9 +9,8 @@ from unittest.mock import patch
 
 from qingjian.home_content import (
     ContentRotation, DEFAULT_SETTINGS, HomeContentStore, MAX_TEXT_BYTES,
-    read_quotes, scan_content, upcoming_reminders,
+    read_quotes, scan_content,
 )
-from qingjian.notebook_store import NotebookStore
 
 
 class HomeContentTests(unittest.TestCase):
@@ -64,7 +62,7 @@ class HomeContentTests(unittest.TestCase):
 
     def test_invalid_preferences_rejected(self):
         for values in ({"show_images": 1}, {"image_interval": True}, {"image_interval": 2},
-                       {"quote_mode": "unknown"}, {"display_mode": "all"}, {"reminder_days": 0}, {"folder": "bad\x00name"}):
+                       {"quote_mode": "unknown"}, {"display_mode": "all"}, {"collapsed": 0}, {"folder": "bad\x00name"}):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 HomeContentStore().update(values)
 
@@ -150,44 +148,20 @@ class HomeContentTests(unittest.TestCase):
         rotation.reset([])
         self.assertIsNone(rotation.step())
 
-    def test_reminder_preview_is_read_only_and_includes_overdue(self):
-        now = datetime(2026, 11, 2, 12)
-        store = NotebookStore(self.root / "notebook.json")
-        store.upsert_task({"title": "逾期一次", "date": "2026-11-01", "remind_at": "2026-11-01T09:00:00"}, now=now)
-        store.upsert_task({"title": "今天全天", "date": "2026-11-02"}, now=now)
-        store.upsert_task({"title": "一周之外", "date": "2026-11-09"}, now=now)
-        store.upsert_task({"title": "已经完成", "date": "2026-11-02", "completed": True}, now=now)
-        before, revision = store.path.read_bytes(), store.revision
-        with patch.object(store, "collect_due", side_effect=AssertionError("preview consumed reminder")):
-            rows = upcoming_reminders(store, now=now)
-        self.assertEqual([row["title"] for row in rows], ["逾期一次", "今天全天"])
-        self.assertTrue(rows[0]["overdue"])
-        self.assertFalse(rows[1]["overdue"])
-        self.assertEqual(store.path.read_bytes(), before)
-        self.assertEqual(store.revision, revision)
-        self.assertFalse(store.pending_alerts)
-
-    def test_pending_recurrence_is_shown_without_advancing_schedule(self):
-        now = datetime(2026, 11, 2, 12)
-        store = NotebookStore()
-        store.upsert_task({"title": "每日复盘", "date": "2026-11-01", "remind_at": "2026-11-01T09:00:00", "repeat": {"kind": "daily", "interval": 1}}, now=now)
-        alerts = store.collect_due(now)
-        due_before, revision = store.tasks[0]["next_due"], store.revision
-        rows = upcoming_reminders(store, now=now)
-        self.assertTrue(rows[0]["overdue"])
-        self.assertTrue(rows[0]["recurring"])
-        self.assertEqual(store.tasks[0]["next_due"], due_before)
-        self.assertEqual(store.revision, revision)
-        self.assertEqual(store.pending_alerts, alerts)
-        store.acknowledge(alerts[0]["id"], now)
-        rows = upcoming_reminders(store, now=now)
-        self.assertEqual(rows[0]["due"], datetime(2026, 11, 3, 9))
-
-    def test_weekday_recurrence_uses_existing_schedule(self):
-        now = datetime(2026, 11, 7, 8)  # Saturday
-        store = NotebookStore()
-        store.upsert_task({"title": "工作日", "date": "2026-11-07", "remind_at": "2026-11-07T09:00:00", "repeat": {"kind": "weekdays", "interval": 1}}, now=now)
-        self.assertEqual(upcoming_reminders(store, now=now)[0]["due"], datetime(2026, 11, 9, 9))
+    def test_legacy_reminders_migrate_to_images_and_collapsed_persists(self):
+        path = self.root / "home-settings.json"
+        playback = {"folder": "D:/素材", "image_mode": "random", "image_interval": 33,
+                    "quote_mode": "single", "fixed_quote": "句子.txt#3", "quote_interval": 19}
+        legacy = dict(playback, display_mode="reminders", show_reminders=True, reminder_days=7)
+        path.write_text(json.dumps({"schema": 1, "settings": legacy}), "utf-8")
+        store = HomeContentStore(path)
+        self.assertFalse(store.last_error)
+        self.assertTrue(store.collapsed)
+        self.assertEqual(store.settings["display_mode"], "images")
+        store.update({"collapsed": False})
+        restored = HomeContentStore(path)
+        self.assertFalse(restored.collapsed)
+        self.assertEqual(restored.settings, {**DEFAULT_SETTINGS, **playback, "collapsed": False})
 
 
 if __name__ == "__main__":

@@ -82,7 +82,7 @@ def test_detached_geometry_highlight_controls_and_docking(toolbox):
     assert toolbox.converter_button.objectName() == "converterLaunch"
     assert not hasattr(toolbox.home_page, "quick_panel")
     assert not toolbox.findChildren(QuickPanel)
-    assert len(toolbox.home_page.group_cards) == 5
+    assert len(toolbox.home_page.quick_cards) == 6
     assert floating.width() <= 340 and floating.height() <= 550
     floating.set_collapsed(True)
     pump()

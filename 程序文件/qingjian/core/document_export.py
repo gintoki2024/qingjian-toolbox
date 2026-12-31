@@ -17,6 +17,7 @@ from .text_ops import MAX_TEXT_BYTES, _ordinary_path, read_text_file
 
 
 TEXT_TYPES = {".docx", ".doc", ".pdf", ".txt", ".md"}
+OCR_IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"}
 IMAGE_TYPES = {".docx", ".doc"}
 MAX_SOURCE_BYTES = 256 * 1024 * 1024
 MAX_ZIP_MEMBERS = 10000
@@ -140,18 +141,28 @@ def _pdf_text(path, options, warnings, cancel):
         if len(reader.pages) > MAX_PDF_PAGES:
             raise ValueError("单个 PDF 超过 10000 页，请拆分后导出。")
         empty = []
+        use_ocr = bool(options.get("use_ocr", False))
+        missing = "未获得可导出文字，请核对 OCR 结果或引擎可用性" if use_ocr else "未提取到电子文字；扫描图像不执行 OCR"
         for index, page in enumerate(reader.pages, 1):
             ensure_cancel(cancel)
             yield f"\n=== 第{index}页 ==="
             text = page.extract_text() or ""
+            if not text.strip() and use_ocr:
+                from .ocr_engine import OcrUnavailableError, ocr_pdf_page
+                ensure_cancel(cancel)
+                try:
+                    text = ocr_pdf_page(path, index - 1, password=options.get("password") or "", cancel=cancel)
+                except OcrUnavailableError as exc:
+                    warnings.append(f"{path.name} 第{index}页离线 OCR 未执行：{exc}")
+                    use_ocr = False
             if not text.strip():
                 empty.append(index)
-                yield "（本页未提取到电子文字；扫描图像不执行 OCR）"
+                yield f"（本页{missing}）"
             else:
                 yield text
         if empty:
             pages = "、".join(map(str, empty[:30])) + ("等" if len(empty) > 30 else "")
-            warnings.append(f"{path.name} 第{pages}页未提取到电子文字；不执行 OCR。")
+            warnings.append(f"{path.name} 第{pages}页{missing}。")
         if not reader.pages:
             warnings.append(f"{path.name} 共 0 页，没有可导出的电子文字。")
 
@@ -164,6 +175,12 @@ def _text_export(path, original, target, options, warnings, cancel):
         chunks = _word_text(path, options, warnings, cancel)
     elif extension == ".pdf":
         chunks = _pdf_text(path, options, warnings, cancel)
+    elif extension in OCR_IMAGE_TYPES and options.get("use_ocr", False):
+        from .ocr_engine import ocr_image
+        text = ocr_image(path)
+        if not text.strip():
+            warnings.append(f"{original.name}：离线 OCR 未识别到文字。")
+        chunks = iter([text])
     else:
         raise ValueError("不支持此文件的纯文本导出。")
 
@@ -247,7 +264,7 @@ def run_document_export(sources, folder, options, progress=None, cancel=None):
     action = options.get("action", "text")
     if action not in {"text", "images"}:
         raise ValueError("导出操作应为 text 或 images。")
-    for key in ("include_headers", "recursive"):
+    for key in ("include_headers", "recursive", "use_ocr"):
         if key in options and not isinstance(options[key], bool):
             raise ValueError(f"{key} 应为是或否。")
     if options.get("password") is not None and not isinstance(options["password"], str):
@@ -284,7 +301,7 @@ def run_document_export(sources, folder, options, progress=None, cancel=None):
                 records.append({"来源": str(source), "状态": "失败", "输出": [], "说明": str(exc)})
             if limit_reached:
                 break
-        allowed = TEXT_TYPES if action == "text" else IMAGE_TYPES
+        allowed = (TEXT_TYPES | OCR_IMAGE_TYPES) if (action == "text" and options.get("use_ocr", False)) else (TEXT_TYPES if action == "text" else IMAGE_TYPES)
         for index, source in enumerate(files, 1):
             ensure_cancel(cancel)
             notify(progress, index - 1, len(files), f"导出：{source.name}")

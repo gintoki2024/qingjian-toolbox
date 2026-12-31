@@ -6,6 +6,7 @@ no output-folder/report argument and never creates a file or a directory.
 from __future__ import annotations
 
 import contextlib
+import inspect
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,7 +24,9 @@ MAX_READ_ERRORS = 300
 SCOPE_DESCRIPTION = (
     "支持 DOCX、PDF、XLSX/XLSM、CSV/TSV、TXT/Markdown 和本地 HTML。"
     "Word 按段落或表格行、PDF 按页、Excel 按行、文本按行定位；"
-    "“全部命中”要求关键词出现在同一个定位单元中。扫描图片、旧版 DOC/XLS 不作文字识别。"
+    "“全部命中”要求关键词出现在同一个定位单元中。PDF 扫描页可选离线 OCR。"
+    "Excel 默认仅检索可见工作表的值（公式只查已保存的缓存值），可选择公式原文或包含隐藏工作表。"
+    "不支持旧版 DOC/XLS。"
 )
 
 
@@ -33,6 +36,9 @@ class SearchOptions:
     match_mode: str
     case_sensitive: bool
     recursive: bool
+    use_ocr: bool = False
+    include_hidden_sheets: bool = False
+    excel_value_mode: str = "cached"
 
 
 @dataclass(frozen=True)
@@ -96,7 +102,14 @@ def validate_search_options(options: dict) -> SearchOptions:
     password = options.get("password", "")
     if password is not None and not isinstance(password, str):
         raise ValueError("PDF 打开密码必须为文本。")
-    return SearchOptions(queries, mode, sensitive, recursive)
+    use_ocr = options.get("use_ocr", False)
+    include_hidden = options.get("include_hidden_sheets", False)
+    if not isinstance(use_ocr, bool) or not isinstance(include_hidden, bool):
+        raise ValueError("启用 OCR 和包含隐藏工作表应为开关值。")
+    excel_mode = options.get("excel_value_mode", "cached")
+    if excel_mode not in ("cached", "formula"):
+        raise ValueError("Excel 检索方式必须为缓存值（cached）或公式原文（formula）。")
+    return SearchOptions(queries, mode, sensitive, recursive, use_ocr, include_hidden, excel_mode)
 
 
 def keyword_ranges(text: str, queries: tuple[str, ...], case_sensitive: bool,
@@ -216,6 +229,12 @@ def search_documents(sources: list[Path], options: dict, progress: Callable | No
     intentionally used; no user regular expression or HTML is executed.
     """
     settings = validate_search_options(options)
+    # Older readers accept just (path, options). Check once, without retrying a failed read.
+    try:
+        inspect.signature(iter_text_units).bind(None, options, notices=[], cancel=cancel)
+        accepts_context = True
+    except TypeError:
+        accepts_context = False
     if any(not isinstance(value, int) or isinstance(value, bool) or value <= 0
            for value in (max_hits, max_characters, preview_characters)):
         raise ValueError("检索结果上限必须为正整数。")
@@ -234,8 +253,10 @@ def search_documents(sources: list[Path], options: dict, progress: Callable | No
             if progress:
                 progress(index - 1, len(files), f"正在检索：{path.name}")
             hits, error, partial, units_seen = [], "", False, 0
+            file_notices = []
             try:
-                with contextlib.closing(iter_text_units(path, options)) as units:
+                context = {"notices": file_notices, "cancel": cancel} if accepts_context else {}
+                with contextlib.closing(iter_text_units(path, options, **context)) as units:
                     for location, text in units:
                         ensure_cancel(cancel)
                         units_seen += 1
@@ -265,6 +286,7 @@ def search_documents(sources: list[Path], options: dict, progress: Callable | No
                 report.error_count += 1
                 if len(report.errors) < MAX_READ_ERRORS:
                     report.errors.append(SearchReadError(path, error))
+            report.warnings.extend(dict.fromkeys(file_notices))
             report.scanned_files = index
             if hits:
                 item = FileSearchResult(path, tuple(hits), partial, error)
@@ -272,8 +294,8 @@ def search_documents(sources: list[Path], options: dict, progress: Callable | No
                 if on_file:
                     on_file(item)
             if path.suffix.lower() == ".pdf" and units_seen == 0 and not error and not partial:
-                if not any("PDF 未提取到文字" in warning for warning in report.warnings):
-                    report.warnings.append("部分 PDF 未提取到文字；扫描图片不执行 OCR，请使用带文字层的 PDF。")
+                hint = "请核对 OCR 提示或改用带文字层的 PDF。" if settings.use_ocr else "扫描页可尝试启用离线 OCR。"
+                report.warnings.append(f"{path.name}：PDF 未提取到文字。{hint}")
             if progress:
                 progress(index, len(files), f"已检查 {index}/{len(files)} 个文件，命中 {report.hit_count} 处")
             if report.limited or report.cancelled:

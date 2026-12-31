@@ -19,75 +19,77 @@ from PySide6.QtWidgets import (
     QDialogButtonBox, QListWidget, QListWidgetItem,
 )
 
+from .conversion_session import conversion_outcome
 from .quick_actions import ACTIONS, MAX_INPUTS, parse_mime_payload
 from .quick_ui import clipboard_sources
 from .drag_wheel import DragWheelBridge
+from .platform_support import shortcut_text
 from .icons import bind_window_icon, titlebar_badge_pixmap
 from .converter_preferences import ConversionPreferences
+from .theme_tokens import normalize_theme, tokens_for
 
 
-# Warm ivory surface, beige segments and a terracotta accent, in the spirit of
-# Claude's interface: low contrast borders, generous radii, calm typography.
-_IVORY, _SAND, _SAND_DARK, _INK, _MUTED = "#faf9f5", "#eeeae0", "#e4e0d4", "#3d3929", "#8a877d"
-_CLAY, _CLAY_DARK, _CLAY_TINT = "#d97757", "#c2613f", "#f6e3d9"
-
-CONVERTER_STYLE = """
-QFrame#converterSurface {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #fbfaf7, stop:1 #f6f4ec);
-    border: 1px solid #e3dfd2; border-radius: 22px;
-}
-QFrame#converterHeader { border: none; background: transparent; }
-QLabel#converterTitle { font-size: 13px; font-weight: 600; color: #383425; }
-QLabel#converterCaption { font-size: 11px; color: #868277; background: transparent; }
-QLabel#converterSource { font-size: 11px; color: #585448; background: transparent; }
-QFrame#converterLine { background: #eae5da; border: none; max-height: 1px; }
-QPushButton#converterControl {
+_CONVERTER_TEMPLATE = """
+QFrame#converterSurface {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {bg_surface}, stop:1 {bg_surface_grad});
+    border: 1px solid {border}; border-radius: 22px;
+}}
+QFrame#converterHeader {{ border: none; background: transparent; }}
+QLabel#converterTitle {{ font-size: 13px; font-weight: 600; color: {text_heading}; }}
+QLabel#converterCaption {{ font-size: 11px; color: {text_muted}; background: transparent; }}
+QLabel#converterSource {{ font-size: 11px; color: {text_body}; background: transparent; }}
+QFrame#converterLine {{ background: {border}; border: none; max-height: 1px; }}
+QPushButton#converterControl {{
     background: transparent; border: none; border-radius: 10px;
-    min-width: 20px; max-width: 20px; min-height: 20px; max-height: 20px; padding: 1px; color: #868277;
-}
-QPushButton#converterControl:hover { background: #ede9df; color: #383425; }
-QPushButton#converterControl:checked { color: #c2613f; background: #f5e6de; }
-QPushButton#converterAction {
-    background: #ffffff; border: 1px solid #e3dfd2; border-radius: 12px;
-    padding: 6px 11px; font-size: 11px; color: #585448;
-}
-QPushButton#converterAction:hover { background: #fdf5f0; border-color: #e2bca9; color: #bd5b39; }
-QPushButton#converterAction:pressed { background: #f9ebe3; }
-QPushButton#converterAction:disabled { color: #b9b5aa; background: #f4f2ec; border-color: #ebe7dd; }
-QPushButton#converterPrimary {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #dc7a5a, stop:1 #cf6c4c);
-    border: 1px solid #d47050; border-radius: 12px;
-    padding: 6px 12px; font-size: 11px; font-weight: 600; color: #ffffff;
-}
-QPushButton#converterPrimary:hover { background: #c2613f; border-color: #c2613f; }
-QPushButton#converterPrimary:pressed { background: #b05333; border-color: #b05333; }
-QPushButton#converterPrimary:disabled { background: #e9c3b3; border-color: #e9c3b3; color: #ffffff; }
-QPushButton#converterTarget {
+    min-width: 20px; max-width: 20px; min-height: 20px; max-height: 20px; padding: 1px; color: {text_muted};
+}}
+QPushButton#converterControl:hover {{ background: {bg_hover}; color: {text_heading}; }}
+QPushButton#converterControl:checked {{ color: {accent_text}; background: {accent_soft}; }}
+QPushButton#converterAction {{
+    background: {bg_surface}; border: 1px solid {border}; border-radius: 12px;
+    padding: 6px 11px; font-size: 11px; color: {text_body};
+}}
+QPushButton#converterAction:hover {{ background: {bg_hover}; border-color: {accent_border}; color: {accent_text}; }}
+QPushButton#converterAction:pressed {{ background: {bg_pressed}; }}
+QPushButton#converterAction:disabled {{ color: {text_disabled}; background: {bg_input_disabled}; border-color: {border}; }}
+QPushButton#converterPrimary {{
+    background: {accent};
+    border: 1px solid {accent}; border-radius: 12px;
+    padding: 6px 12px; font-size: 11px; font-weight: 600; color: white;
+}}
+QPushButton#converterPrimary:hover {{ background: {accent_hover}; border-color: {accent_hover}; }}
+QPushButton#converterPrimary:pressed {{ background: {accent_pressed}; border-color: {accent_pressed}; }}
+QPushButton#converterPrimary:disabled {{ background: {accent_disabled}; border-color: {accent_disabled}; color: white; }}
+QPushButton#converterTarget {{
     background: transparent; border: none; border-radius: 12px;
-    padding: 0; font-size: 11px; font-weight: 600; color: #383425;
-}
-QPushButton#converterTarget:hover, QPushButton#converterTarget:focus { color: #c2613f; background: transparent; }
-QPushButton#converterTarget[active="true"] { color: #bd5b39; }
-QPushButton#converterTarget:disabled { color: #b9b5aa; }
-QPushButton#converterCenter {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #ffffff, stop:1 #fcfaf6);
-    border: 1px solid #e2ded1; border-radius: 34px;
-    font-size: 11px; font-weight: 600; color: #c2613f; padding: 0;
-}
-QPushButton#converterCenter:hover { background: #fdf3ee; border-color: #e3bda9; }
-QPushButton#converterCenter:disabled { color: #b9b5aa; }
-QPushButton#converterQuiet {
+    padding: 0; font-size: 11px; font-weight: 600; color: {text_heading};
+}}
+QPushButton#converterTarget:hover, QPushButton#converterTarget:focus {{ color: {accent_text}; background: transparent; }}
+QPushButton#converterTarget[active="true"] {{ color: {accent_text}; }}
+QPushButton#converterTarget:disabled {{ color: {text_disabled}; }}
+QPushButton#converterCenter {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {bg_surface}, stop:1 {bg_surface_grad});
+    border: 1px solid {border}; border-radius: 34px;
+    font-size: 11px; font-weight: 600; color: {accent_text}; padding: 0;
+}}
+QPushButton#converterCenter:hover {{ background: {bg_hover}; border-color: {accent_border}; }}
+QPushButton#converterCenter:disabled {{ color: {text_disabled}; }}
+QPushButton#converterQuiet {{
     background: transparent; border: none; border-radius: 9px; padding: 3px 7px;
-    font-size: 11px; color: #c2613f;
-}
-QPushButton#converterQuiet:hover { background: #f1ede3; }
-QPushButton#converterQuiet:disabled { color: #b9b5aa; }
-QFrame#converterStatus { background: #f1eee6; border: 1px solid #e7e3d8; border-radius: 14px; }
-QLabel#converterStatusText { background: transparent; color: #585448; font-size: 11px; }
-QProgressBar#converterProgress { background: #e4e0d3; border: none; border-radius: 2px; height: 3px; }
-QProgressBar#converterProgress::chunk { background: #d97757; border-radius: 2px; }
-QToolTip { background: #383425; color: #faf9f5; border: none; border-radius: 8px; padding: 6px 8px; }
+    font-size: 11px; color: {accent_text};
+}}
+QPushButton#converterQuiet:hover {{ background: {bg_hover}; }}
+QPushButton#converterQuiet:disabled {{ color: {text_disabled}; }}
+QFrame#converterStatus {{ background: {bg_subtle}; border: 1px solid {border}; border-radius: 14px; }}
+QLabel#converterStatusText {{ background: transparent; color: {text_body}; font-size: 11px; }}
+QProgressBar#converterProgress {{ background: {bg_progress}; border: none; border-radius: 2px; height: 3px; }}
+QProgressBar#converterProgress::chunk {{ background: {accent}; border-radius: 2px; }}
+QToolTip {{ background: {tooltip_bg}; color: {tooltip_text}; border: none; border-radius: 8px; padding: 6px 8px; }}
 """
+
+
+def build_converter_stylesheet(theme: str = "light") -> str:
+    return _CONVERTER_TEMPLATE.format(**tokens_for(theme))
 
 
 def available_targets(sources, *, preferred=None):
@@ -189,20 +191,21 @@ class _Bubble(QPushButton):
         self.setFixedSize(70, 70)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName("青简格式转换悬浮按钮，拖入文件展开目标格式")
-        self.setToolTip("拖入文件或链接 · 点击展开 · 拖动移动\nCtrl+V 粘贴 · 右键更多")
+        self.setToolTip(shortcut_text("拖入文件或链接 · 点击展开 · 拖动移动\nCtrl+V 粘贴 · 右键更多"))
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
     def paintEvent(self, event):
+        colors = self.owner.colors
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
         for spread, alpha in ((3.0, 10), (2.0, 16), (1.0, 22)):
-            painter.setBrush(QColor(61, 57, 41, alpha))
+            painter.setBrush(QColor(0, 0, 0, alpha))
             painter.drawEllipse(QRectF(3 - spread, 4 - spread, 64 + 2 * spread, 64 + 2 * spread))
-        painter.setPen(QPen(QColor("#e6e2d6"), 1))
-        painter.setBrush(QColor(_IVORY))
+        painter.setPen(QPen(QColor(colors["border"]), 1))
+        painter.setBrush(QColor(colors["bg_surface"]))
         painter.drawEllipse(QRectF(3, 3, 64, 64))
-        pen = QPen(QColor(_CLAY), 2.0)
+        pen = QPen(QColor(colors["accent_text"]), 2.0)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setPen(pen)
@@ -216,14 +219,14 @@ class _Bubble(QPushButton):
         font = painter.font()
         font.setPixelSize(11)
         painter.setFont(font)
-        painter.setPen(QColor(_INK))
+        painter.setPen(QColor(colors["text_heading"]))
         painter.drawText(QRectF(5, 44, 60, 17), Qt.AlignmentFlag.AlignCenter,
                          "转换中" if self.owner.running else "格式转换")
         if self.owner.running:
-            track = QPen(QColor(_SAND_DARK), 2.4)
+            track = QPen(QColor(colors["bg_progress"]), 2.4)
             painter.setPen(track)
             painter.drawEllipse(QRectF(5, 5, 60, 60))
-            progress = QPen(QColor(_CLAY), 2.4)
+            progress = QPen(QColor(colors["accent_text"]), 2.4)
             progress.setCapStyle(Qt.PenCapStyle.RoundCap)
             painter.setPen(progress)
             painter.drawArc(QRectF(5, 5, 60, 60), 90 * 16,
@@ -279,6 +282,7 @@ class FormatRing(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.colors = tokens_for()
         self.setFixedSize(244, 244)
         self.setAcceptDrops(True)
         self.setMouseTracking(True)
@@ -435,6 +439,7 @@ class FormatRing(QWidget):
         super().leaveEvent(event)
 
     def paintEvent(self, event):
+        colors = self.colors
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         count = len(self.visible_targets)
@@ -443,9 +448,9 @@ class FormatRing(QWidget):
             ring = QPainterPath()
             ring.addEllipse(QRectF(9, 9, 226, 226))
             ring.addEllipse(QRectF(67, 67, 110, 110))
-            painter.setBrush(QColor(_SAND))
+            painter.setBrush(QColor(colors["bg_tag"]))
             painter.drawPath(ring)
-            dash = QPen(QColor("#d6d1c3"), 1.2, Qt.PenStyle.CustomDashLine)
+            dash = QPen(QColor(colors["border_strong"]), 1.2, Qt.PenStyle.CustomDashLine)
             dash.setDashPattern([3, 4])
             dash.setCapStyle(Qt.PenCapStyle.RoundCap)
             painter.setPen(dash)
@@ -457,9 +462,9 @@ class FormatRing(QWidget):
         for index in range(count):
             path = self._segment(index, count)
             selected = index == active
-            fill = QColor(_CLAY_TINT if selected else _SAND)
+            fill = QColor(colors["accent_selection"] if selected else colors["bg_tag"])
             if not self.isEnabled():
-                fill = QColor("#f2f0ea")
+                fill = QColor(colors["bg_input_disabled"])
             pen = QPen(fill, 8)
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             painter.setPen(pen)
@@ -469,12 +474,12 @@ class FormatRing(QWidget):
                 stroker = QPainterPathStroker()
                 stroker.setWidth(8)
                 stroker.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-                painter.setPen(QPen(QColor(_CLAY), 1.3))
+                painter.setPen(QPen(QColor(colors["accent_text"]), 1.3))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawPath(stroker.createStroke(path).united(path).simplified())
         # Gentle lift under the centre button.
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(61, 57, 41, 12))
+        painter.setBrush(QColor(0, 0, 0, 12))
         painter.drawEllipse(QRectF(86, 88, 72, 72))
 
     def _preview(self, event):
@@ -581,7 +586,9 @@ class ConverterWindow(QWidget):
         self.setWindowTitle("青简 · 独立格式转换")
         bind_window_icon(self, "converter")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setStyleSheet(CONVERTER_STYLE)
+        self.theme = "light"
+        self.colors = tokens_for(self.theme)
+        self.setStyleSheet(build_converter_stylesheet(self.theme))
         self.setAcceptDrops(True)
         self.settings_path = Path(settings_path) if settings_path else None
         self.preferences = ConversionPreferences(self.settings_path.with_name('converter-defaults.json') if self.settings_path else None)
@@ -725,6 +732,17 @@ class ConverterWindow(QWidget):
         self.stack.setCurrentWidget(self.surface)
         self.setFixedSize(*self._EXPANDED_SIZE)
 
+    def apply_theme(self, theme: str):
+        theme = normalize_theme(theme)
+        if theme == self.theme:
+            return
+        self.theme = theme
+        self.colors = self.ring.colors = tokens_for(theme)
+        self.setStyleSheet(build_converter_stylesheet(theme))
+        self.ring.update()
+        self.bubble.update()
+        self.update()
+
     def _page_changed(self, page, pages):
         self.previous_button.setVisible(pages > 1)
         self.next_button.setVisible(pages > 1)
@@ -775,7 +793,7 @@ class ConverterWindow(QWidget):
         painter.setPen(Qt.PenStyle.NoPen)
         frame = QRectF(self.surface.geometry())
         for spread, alpha in ((8, 4), (6, 6), (4, 9), (2, 12)):
-            painter.setBrush(QColor(61, 57, 41, alpha))
+            painter.setBrush(QColor(0, 0, 0, alpha))
             painter.drawRoundedRect(frame.adjusted(-spread, -spread + 2, spread, spread + 2), 22 + spread, 22 + spread)
 
     def toggle_pin(self):
@@ -1019,18 +1037,11 @@ class ConverterWindow(QWidget):
     def finish(self, result):
         self._last_outputs = list(result.get("outputs", []))
         self._has_result = bool(result.get("records") or result.get("errors"))
-        records = result.get("records", [])
-        failures = sum(row.get("status") == "failed" for row in records)
-        if not records and result.get("errors"):
-            failures = len(result["errors"])
-        text = ("已停止" if result.get("cancelled") else "转换完成") + f" · 生成 {len(self._last_outputs)} 项，失败 {failures} 项"
-        if result.get("errors") and not self._last_outputs:
-            text += " · " + str(result["errors"][0])
-        elif result.get("warnings"):
-            text += " · 部分内容需要复核，请查看结果"
+        maximum = self.progress.maximum()
+        previous = self.progress.value() / maximum if maximum else self.progress_ratio
+        text, self.progress_ratio = conversion_outcome(result, previous)
         self.progress.setRange(0, 100)
-        self.progress.setValue(100)
-        self.progress_ratio = 1
+        self.progress.setValue(round(100 * self.progress_ratio))
         self.set_busy(False)
         self.notice(text)
 

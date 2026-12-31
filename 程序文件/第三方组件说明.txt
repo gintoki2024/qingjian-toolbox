@@ -19,7 +19,6 @@ Beautiful Soup： https://www.crummy.com/software/BeautifulSoup/
 openpyxl： https://openpyxl.readthedocs.io/ ； https://foss.heptapod.net/openpyxl/openpyxl
 pypdf： https://github.com/py-pdf/pypdf
 ReportLab： https://www.reportlab.com/ ； https://hg.reportlab.com/hg-public/reportlab/ （本地PDF封面、目录、页码及水印生成）
-lunar_python： https://github.com/6tail/lunar-python （MIT，1.4.8；源码随包提供未修改的离线农历/节气算法，来源及固定摘要见lunar_python/来源.json，许可见lunar_python/LICENSE.txt）
 PyInstaller bootloader： https://github.com/pyinstaller/pyinstaller （上游提供分发例外）
 
 本发行包自带 LibreOffice 完整许可说明；Qt/PySide 使用其开放许可，库以可替换文件形式随包附带。

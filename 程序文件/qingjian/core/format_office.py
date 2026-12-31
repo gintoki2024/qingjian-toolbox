@@ -911,7 +911,7 @@ def convert(source: Path | str, target: Path, options: dict | None = None) -> di
             changes = _images_document(images, staged, options, warnings)
         elif source_ext == ".pdf":
             if ext == ".docx":
-                if options.get("pdf_mode", "text") == "text":
+                if options.get("pdf_mode", "text") in {"text", "preserve", "official"} and not options.get("use_ocr", False):
                     _pdf_text_pages(source, options, warnings)
                 result = conversion.pdf_to_word(source, staged, options)
                 changes = result.get("changes", 1)

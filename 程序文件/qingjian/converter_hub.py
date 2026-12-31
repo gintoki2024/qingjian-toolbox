@@ -40,7 +40,7 @@ _TABLE_INPUTS = {'.csv', '.tsv', '.xlsx', '.xls', '.ods'}
 _TABLE_OUTPUTS = {'.csv', '.tsv', '.xlsx'}
 _OPTION_KEYS = frozenset({'quality', 'max_edge', 'jpeg_background', 'dpi', 'sheet',
                           'sheet_mode', 'encoding', 'delimiter', 'input_encoding',
-                          'input_delimiter'})
+                          'input_delimiter', 'include_hidden_sheets'})
 
 
 def _safe_options(options):
@@ -54,6 +54,8 @@ def _safe_options(options):
         if key not in options:
             continue
         value = options[key]
+        if key == 'include_hidden_sheets' and not isinstance(value, bool):
+            raise ValueError('包含隐藏工作表必须为布尔值。')
         if value is not None and not isinstance(value, (str, int, float, bool)):
             raise ValueError('转换设置只接受文本或数值：' + key)
         result[key] = value

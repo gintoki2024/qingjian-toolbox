@@ -1,44 +1,13 @@
-"""Launch the bundled native clock independently of the toolbox."""
-from pathlib import Path
-import os
-import subprocess
+"""Launch an independently installed copy of 水流时钟."""
+from __future__ import annotations
+
 import sys
+from pathlib import Path
+
+from .external_apps import find_application, launch_application
 
 
-ASSETS = Path(__file__).resolve().parent / "assets" / "waterclock"
-
-
-def _copy_download_attribute(archive, app):
-    """Keep the download's macOS security metadata when unpacking the app."""
-    import ctypes
-    import errno
-
-    libc = ctypes.CDLL(None, use_errno=True)
-    attr = b"com.apple.quarantine"
-    path = os.fsencode(archive)
-    libc.getxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p,
-                              ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int]
-    libc.getxattr.restype = ctypes.c_ssize_t
-    libc.setxattr.argtypes = libc.getxattr.argtypes
-    libc.setxattr.restype = ctypes.c_int
-    size = libc.getxattr(path, attr, None, 0, 0, 0)
-    if size < 0:
-        code = ctypes.get_errno()
-        if code in (errno.ENOATTR, errno.ENOTSUP):
-            return
-        raise OSError(code, os.strerror(code), archive)
-    value = ctypes.create_string_buffer(size)
-    count = libc.getxattr(path, attr, value, size, 0, 0)
-    if count < 0:
-        code = ctypes.get_errno()
-        raise OSError(code, os.strerror(code), archive)
-    for target in (app, app / "Contents/MacOS/WaterClock"):
-        if libc.setxattr(os.fsencode(target), attr, value, count, 0, 0) < 0:
-            code = ctypes.get_errno()
-            raise OSError(code, os.strerror(code), target)
-
-
-def _restore_windows_clock():
+def _restore_windows_clock() -> bool:
     import ctypes
     from ctypes import wintypes
 
@@ -61,42 +30,17 @@ def _restore_windows_clock():
             return True
 
 
-def launch_clock():
-    if sys.platform == "win32":
-        if not _restore_windows_clock():
-            os.startfile(str(ASSETS / "WaterflowClock.exe"))
-        return
-    if sys.platform == "darwin":
-        import hashlib
-        import tempfile
-        import zipfile
+def find_installed_clock() -> Path | None:
+    return find_application("QINGJIAN_WATERCLOCK_PATH", "WaterflowClock.exe", ("水流时钟.app",))
 
-        archive = ASSETS / "WaterflowClock.zip"
-        version = hashlib.sha256(archive.read_bytes()).hexdigest()[:16]
-        parent = Path.home() / "Library/Application Support/QingjianLocal/WaterflowClock"
-        parent.mkdir(parents=True, exist_ok=True)
-        app = parent / version / "水流时钟.app"
-        if not app.is_dir():
-            with tempfile.TemporaryDirectory(dir=parent) as staging:
-                stage = Path(staging)
-                with zipfile.ZipFile(archive) as bundle:
-                    for relative in ("Contents/Info.plist", "Contents/_CodeSignature/CodeResources",
-                                     "Contents/MacOS/WaterClock"):
-                        member = "水流时钟.app/" + relative
-                        target = stage / member
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        target.write_bytes(bundle.read(member))
-                (stage / "水流时钟.app/Contents/MacOS/WaterClock").chmod(0o755)
-                _copy_download_attribute(archive, stage / app.name)
-                # Publish a complete bundle atomically when two toolbox windows race.
-                app.parent.mkdir(exist_ok=True)
-                try:
-                    (stage / app.name).rename(app)
-                except OSError:
-                    if not app.is_dir():
-                        raise
-        result = subprocess.run(["/usr/bin/open", str(app)], capture_output=True, text=True)
-        if result.returncode:
-            raise OSError(result.stderr.strip() or "macOS 无法打开水流时钟。")
+
+def launch_clock() -> None:
+    if sys.platform == "win32" and _restore_windows_clock():
         return
-    raise OSError("水流时钟支持 Windows 和 macOS。")
+    path = find_installed_clock()
+    if path is None:
+        raise FileNotFoundError(
+            "未在本机检测到已安装的「水流时钟」。青简工具箱不再内置捆绑该程序，"
+            "可单独安装后一键唤起，或通过环境变量 QINGJIAN_WATERCLOCK_PATH 指定路径。"
+        )
+    launch_application(path)

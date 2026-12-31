@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
 import json
 import os
 from pathlib import Path
@@ -11,16 +10,15 @@ import random
 import re
 import tempfile
 
-from .reminder_schedule import first_occurrence, next_occurrence
 
 MODES = ("sequential", "random", "single")
-DISPLAY_MODES = ("images", "quotes", "reminders")
+DISPLAY_MODES = ("images", "quotes")
 DEFAULT_SETTINGS = {
-    "folder": "", "show_images": True, "show_quotes": True, "show_reminders": True,
-    "display_mode": "reminders",
+    "folder": "", "show_images": True, "show_quotes": True,
+    "display_mode": "images", "collapsed": True,
     "image_mode": "sequential", "quote_mode": "sequential",
     "image_interval": 15, "quote_interval": 20,
-    "fixed_image": "", "fixed_quote": "", "reminder_days": 7,
+    "fixed_image": "", "fixed_quote": "",
 }
 IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".tiff", ".ico"})
 MAX_DIRECTORY_ENTRIES = 4096
@@ -30,19 +28,23 @@ MAX_SETTINGS_BYTES = 64 * 1024
 
 
 def clean_settings(value: object) -> dict:
+    if isinstance(value, dict):
+        value = {k: v for k, v in value.items() if k not in ("show_reminders", "reminder_days")}
+        if value.get("display_mode") == "reminders":
+            value["display_mode"] = "images"
     if not isinstance(value, dict) or set(value) - set(DEFAULT_SETTINGS):
         raise ValueError("首页设置包含不支持的选项。")
     result = copy.deepcopy(DEFAULT_SETTINGS)
     result.update(copy.deepcopy(value))
     # Migrate v0.10.0's independent switches without losing its folder or
     # playback choices. Future saves remember the single selected page.
-    if "display_mode" not in value and any(key in value for key in ("show_images", "show_quotes", "show_reminders")):
+    if "display_mode" not in value and any(key in value for key in ("show_images", "show_quotes")):
         if result["folder"] and result["show_images"]:
             result["display_mode"] = "images"
         elif result["folder"] and result["show_quotes"]:
             result["display_mode"] = "quotes"
     if result["display_mode"] not in DISPLAY_MODES:
-        raise ValueError("首页内容须选择图片、文字或待办事项中的一项。")
+        raise ValueError("首页内容须选择图片或文案中的一项。")
     for key in ("folder", "fixed_image", "fixed_quote"):
         item = result[key]
         if not isinstance(item, str) or len(item) > 4096 or "\x00" in item:
@@ -51,7 +53,7 @@ def clean_settings(value: object) -> dict:
             item.encode("utf-8")
         except UnicodeError:
             raise ValueError("首页设置中包含无效字符。") from None
-    for key in ("show_images", "show_quotes", "show_reminders"):
+    for key in ("show_images", "show_quotes", "collapsed"):
         if type(result[key]) is not bool:
             raise ValueError("首页显示开关无效。")
     for key in ("image_mode", "quote_mode"):
@@ -60,8 +62,6 @@ def clean_settings(value: object) -> dict:
     for key in ("image_interval", "quote_interval"):
         if type(result[key]) is not int or not 3 <= result[key] <= 3600:
             raise ValueError("轮播间隔须为 3 至 3600 秒。")
-    if type(result["reminder_days"]) is not int or not 1 <= result["reminder_days"] <= 31:
-        raise ValueError("近期事项范围须为 1 至 31 天。")
     return result
 
 
@@ -73,7 +73,14 @@ class HomeContentStore:
         self.last_error = ""
         self._load_failed = False
         self._settings = copy.deepcopy(DEFAULT_SETTINGS)
-        if self.path is None or not self.path.exists():
+        self.reload()
+
+    @property
+    def collapsed(self) -> bool:
+        return self._settings["collapsed"]
+
+    def reload(self):
+        if self.path is None:
             return
         try:
             with self.path.open("rb") as stream:
@@ -84,9 +91,14 @@ class HomeContentStore:
             if not isinstance(payload, dict) or set(payload) != {"schema", "settings"} or type(payload["schema"]) is not int or payload["schema"] != 1:
                 raise ValueError
             self._settings = clean_settings(payload["settings"])
+        except FileNotFoundError:
+            self._settings = copy.deepcopy(DEFAULT_SETTINGS)
         except (OSError, ValueError, TypeError, UnicodeError, RecursionError):
             self._load_failed = True
-            self.last_error = "首页设置无法读取，原文件已保留。请备份并修复设置文件后重启；本次可继续浏览。"
+            self.last_error = "首页设置无法读取，原文件已保留。请备份并修复设置文件后重试。"
+            return
+        self.last_error = ""
+        self._load_failed = False
 
     @property
     def settings(self) -> dict:
@@ -136,6 +148,7 @@ class ContentSnapshot:
     quotes: tuple[QuoteItem, ...] = ()
     warnings: tuple[str, ...] = ()
     folder: str = ""
+    read_failed: bool = False
 
 
 def read_quotes(path: Path) -> list[QuoteItem]:
@@ -197,7 +210,7 @@ def scan_content(folder: str) -> ContentSnapshot:
                 if entry.is_file(follow_symlinks=False):
                     files.append(Path(entry.path))
     except (OSError, ValueError):
-        return ContentSnapshot(warnings=("素材文件夹不存在或无法访问，请在设置中重新选择。",), folder=folder)
+        return ContentSnapshot(warnings=("素材文件夹不存在或无法访问，请在设置中重新选择。",), folder=folder, read_failed=True)
     files.sort(key=lambda path: (path.name.casefold(), path.name))
     image_files = [path for path in files if path.suffix.lower() in IMAGE_SUFFIXES]
     text_files = [path for path in files if path.suffix.lower() == ".txt"]
@@ -256,53 +269,3 @@ class ContentRotation:
         else:
             self.index = (self.index + direction) % len(self.keys)
         return self.current
-
-
-def upcoming_reminders(store, *, now: datetime | None = None, days=7) -> list[dict]:
-    """Read the notebook without collecting, acknowledging or advancing alerts."""
-    if store is None:
-        return []
-    now = now or datetime.now()
-    days = max(1, min(31, int(days)))
-    try:
-        until = datetime.combine(now.date() + timedelta(days=days - 1), time.max)
-    except OverflowError:
-        until = datetime.max
-    pending = {item["task_id"]: item for item in store.pending_alerts}
-    rows = []
-    for task in store.tasks:
-        if task.get("completed"):
-            continue
-        try:
-            scheduled = bool(task.get("remind_at"))
-            if scheduled:
-                anchor = datetime.fromisoformat(task["remind_at"])
-                rule = task.get("repeat", {"kind": "once", "interval": 1})
-                alert = pending.get(task["id"])
-                if alert is not None:
-                    due = datetime.fromisoformat(alert["due_at"])
-                elif task.get("next_due"):
-                    due = datetime.fromisoformat(task["next_due"])
-                elif rule["kind"] == "once":
-                    due = first_occurrence(anchor, rule)
-                else:
-                    due = next_occurrence(anchor, rule, now)
-                if due is None:
-                    continue
-            else:
-                due = datetime.combine(date.fromisoformat(task["date"]), time.min)
-            if due > until:
-                continue
-            overdue = due < now if scheduled else due.date() < now.date()
-            day_label = "今天" if due.date() == now.date() else "明天" if due.date() == now.date() + timedelta(days=1) else due.strftime("%m-%d")
-            label = day_label + (due.strftime(" %H:%M") if scheduled else " · 全天")
-            if overdue:
-                label = "已逾期 · " + label
-            rows.append({"id": task["id"], "title": task["title"], "body": task.get("body", ""),
-                         "priority": task.get("priority", "normal"), "due": due,
-                         "overdue": overdue, "label": label,
-                         "recurring": bool(scheduled and task.get("repeat", {}).get("kind") != "once")})
-        except (KeyError, ValueError, TypeError, OverflowError):
-            continue
-    priority = {"urgent": 0, "important": 1, "normal": 2, "low": 3}
-    return sorted(rows, key=lambda row: (not row["overdue"], row["due"], priority.get(row["priority"], 2), row["id"]))

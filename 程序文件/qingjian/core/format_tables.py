@@ -13,6 +13,7 @@ import io
 import os
 import re
 import shutil
+from contextlib import closing
 from pathlib import Path
 
 from . import conversion
@@ -110,17 +111,55 @@ def _write_xlsx(rows, target, options):
     return count
 
 
-def _write_csv(rows, target, options):
+def sanitize_csv_value(value, warnings=None):
+    if not isinstance(value, str) or not value.startswith(("=", "+", "@", "-")):
+        return value
+    if re.fullmatch(r"-(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", value):
+        return value
+    warning = "可能被表格软件当作公式的文本已加前导单引号，防止打开 CSV/TSV 时执行。"
+    if warnings is not None and warning not in warnings:
+        warnings.append(warning)
+    return "'" + value
+
+
+def _write_csv(rows, target, options, warnings=None):
     count = 0
     with target.open("x", encoding=_encoding(options), newline="") as stream:
         writer = csv.writer(stream, delimiter=_delimiter(options, target.suffix.lower()))
         for count, row in enumerate(rows, 1):
             _check(options)
-            writer.writerow(row)
+            writer.writerow(sanitize_csv_value(value, warnings) for value in row)
     return count
 
 
-def _workbook_rows(sheet, formula_sheet, options, warnings):
+def _target_sheets(book, options, warnings=None, *, allow_all=False):
+    selected = options.get("sheet")
+    include_hidden = bool(options.get("include_hidden_sheets", False))
+    sheets = book.worksheets
+    visible = [sheet for sheet in sheets if getattr(sheet, "sheet_state", "visible") == "visible"]
+    if selected:
+        sheet = next((sheet for sheet in sheets if sheet.title == str(selected)), None)
+        if sheet is None:
+            raise ValueError("未找到指定工作表：" + str(selected))
+        if not include_hidden and sheet not in visible:
+            raise ValueError("指定的工作表已隐藏，请先开启「包含隐藏工作表」。")
+        return [sheet]
+    if not include_hidden:
+        if not visible:
+            raise ValueError("工作簿没有可见工作表，如需导出请开启「包含隐藏工作表」。")
+        hidden_count = len(sheets) - len(visible)
+        if hidden_count and warnings is not None:
+            warnings.append(f"已跳过 {hidden_count} 张隐藏工作表。如需导出，请开启「包含隐藏工作表」。")
+        sheets = visible
+    if not sheets:
+        raise ValueError("工作簿没有可导出的工作表。")
+    if len(sheets) > 1 and not allow_all:
+        raise ValueError("工作簿含多个工作表，请选择一个工作表或先拆分工作表。")
+    return sheets
+
+
+def _workbook_rows(sheet, formula_sheet, options, warnings=None):
+    # Keep raw values until the CSV boundary so JSON retains literal strings.
     formula_rows = formula_sheet.iter_rows()
     for row in sheet.iter_rows():
         _check(options)
@@ -128,13 +167,13 @@ def _workbook_rows(sheet, formula_sheet, options, warnings):
         values = []
         for cell, formula in zip(row, original):
             value = cell.value
-            if formula.data_type == "f" and value is None:
-                raise ValueError(
-                    f"工作表“{sheet.title}”的 {formula.coordinate} 含有未缓存计算结果的公式。"
-                    "请用 Excel 或 LibreOffice 重新计算并保存后再导出；未用公式文本替代数值。")
-            if isinstance(value, str) and value.startswith(("=", "+", "@")):
-                value = "'" + value
-                warnings.append("可能被表格软件当作公式的文本已加前导单引号，防止打开 CSV/TSV 时执行。")
+            if formula.data_type == "f":
+                if options.get("formula_mode", "cached") == "text":
+                    value = formula.value
+                elif value is None:
+                    raise ValueError(
+                        f"工作表“{sheet.title}”的 {formula.coordinate} 含有未缓存计算结果的公式。"
+                        "请用 Excel 或 LibreOffice 重新计算并保存后再导出；未用公式文本替代数值。")
             values.append(value)
         yield values
 
@@ -194,7 +233,7 @@ def convert(source, target, options=None):
                 count = _write_xlsx(rows, staged, options)
                 warnings.append("CSV/TSV 按文本值导入，保留空表头、重复列名、长编号和前导零；公式样式字符串不会执行。")
             else:
-                count = _write_csv(rows, staged, options)
+                count = _write_csv(rows, staged, options, warnings)
             staged_outputs, destinations = [staged], [target]
         else:
             xlsx = source
@@ -209,37 +248,33 @@ def convert(source, target, options=None):
                 count = 1
             else:
                 from openpyxl import load_workbook
-                book = load_workbook(xlsx, read_only=True, data_only=True, keep_links=False)
-                formulas = load_workbook(xlsx, read_only=True, data_only=False, keep_links=False)
-                try:
-                    selected, mode = options.get("sheet"), options.get("sheet_mode", "selected")
-                    if mode not in {"selected", "all", "single", "auto"}:
-                        raise ValueError("工作表导出方式应为指定工作表或全部工作表。")
-                    if selected:
-                        if str(selected) not in book.sheetnames:
-                            raise ValueError("未找到指定工作表：" + str(selected))
-                        sheets = [book[str(selected)]]
-                    elif mode == "all":
-                        sheets = list(book.worksheets)
-                    elif len(book.worksheets) > 1:
-                        raise ValueError("工作簿含多个工作表，请选择一个工作表，或选择“全部工作表分别导出”。")
-                    else:
-                        sheets = list(book.worksheets)
-                    if not sheets:
-                        raise ValueError("工作簿没有可导出的工作表。")
-                    for index, sheet in enumerate(sheets, 1):
+                mode = options.get("sheet_mode", "selected")
+                if mode not in {"selected", "all", "single", "auto"}:
+                    raise ValueError("工作表导出方式应为指定工作表或全部工作表。")
+                with (
+                    closing(load_workbook(xlsx, read_only=True, data_only=True, keep_links=False)) as book,
+                    closing(load_workbook(xlsx, read_only=True, data_only=False, keep_links=False)) as formulas,
+                ):
+                    sheets = _target_sheets(book, options, warnings, allow_all=mode == "all")
+                    for sheet in sheets:
+                        index = len(destinations) + 1
+                        staged = temporary / f"table-{index}{ext}"
+                        rows = _workbook_rows(sheet, formulas[sheet.title], options)
+                        written = _write_csv(rows, staged, options, warnings)
+                        if not written:
+                            staged.unlink()
+                            warnings.append(f"工作表“{sheet.title}”为空，已跳过导出。")
+                            continue
                         destination = _sheet_filename(target, index, sheet.title)
                         if os.path.lexists(destination):
                             raise FileExistsError("输出文件已存在，未覆盖：" + destination.name)
-                        staged = temporary / f"table-{index}{ext}"
-                        count += _write_csv(_workbook_rows(sheet, formulas[sheet.title], options, warnings), staged, options)
+                        count += written
                         staged_outputs.append(staged)
                         destinations.append(destination)
                         sheet_names.append(sheet.title)
+                    if not staged_outputs:
+                        raise ValueError("所选工作表均为空，没有可导出的数据。")
                     warnings.append("CSV/TSV 只保存所选工作表的单元格值，不保留样式、图表和公式计算功能。")
-                finally:
-                    book.close()
-                    formulas.close()
         _check(options)
         published = []
         try:

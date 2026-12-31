@@ -73,7 +73,8 @@ def validate_tool_options(mode, options, sources=None):
         for field in options.get("fields", []):
             if not isinstance(field, dict) or not field.get("name", "").strip() or not field.get("pattern", ""):
                 raise ValueError("提取规则需要填写字段名和匹配规则。")
-            re.compile(field["pattern"])
+            from .core.common import validate_safe_regex
+            validate_safe_regex(field["pattern"])
     if mode == "file_organize":
         if not options.get("filename_template", "").strip():
             raise ValueError("请填写文件名规则。")

@@ -63,9 +63,9 @@ def test_direct_main_first_run_uses_same_picker_before_even_ready_environment_pr
     with patch("bootstrap.check_environment", side_effect=AssertionError("choose location first")), \
          patch("bootstrap.prepare_environment", side_effect=AssertionError("download forbidden before choice")), \
          patch("bootstrap.subprocess.Popen") as popen:
-        assert bootstrap.start_source(source, ["--notebook"]) is False
+        assert bootstrap.start_source(source, ["--converter"]) is False
     command = popen.call_args.args[0]
-    assert command == [str(launcher), "--choose-environment", "--python", sys.executable, "--", "--notebook"]
+    assert command == [str(launcher), "--choose-environment", "--python", sys.executable, "--", "--converter"]
     assert not (source / "runtime").exists()
     assert not (source / "config").exists()
 

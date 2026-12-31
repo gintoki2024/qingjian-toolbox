@@ -150,7 +150,7 @@ def pack(folder, target, cancel=None):
                 ensure_cancel(cancel)
                 archive.add(path, arcname=path.relative_to(folder).as_posix(), recursive=False)
     elif ext == '.7z':
-        run_engine([engine('7zip/7z.exe'), 'a', '-t7z', '-mx=5', str(target), '.\\*'], cancel, cwd=folder)
+        run_engine([engine('7zip/7z.exe'), 'a', '-t7z', '-mx=5', str(target), '.'], cancel, cwd=folder)
     else:
         raise ValueError('目标压缩格式不支持。')
 

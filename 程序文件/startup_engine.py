@@ -17,9 +17,8 @@ import time
 import urllib.parse
 import urllib.request
 import uuid
-from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
-from typing import Callable
+from typing import Callable, NamedTuple
 
 
 class EngineSetupError(RuntimeError):
@@ -61,6 +60,12 @@ def find_engine(project: Path, runtime_home: Path, version: str = "26.2.6") -> P
     if (re.fullmatch(r"\d+\.\d+\.\d+", version)
             and not Path(runtime_home).resolve().is_relative_to(Path(project).resolve())):
         candidates.append(runtime_home / ('lo-' + version))
+    elif runtime_home == project / "runtime":
+        # The bundled engine already has first priority. Avoid enumerating
+        # shared locations, neighboring releases and PATH on a normal launch.
+        bundled = _engine_root(project / "engines" / "LibreOffice")
+        if bundled is not None:
+            return bundled
     candidates.extend([
         project / "engines" / "LibreOffice",
         project / "engines",
@@ -149,8 +154,7 @@ def _long_name(value: str, *, directory: bool = False) -> str:
     return _safe_name(value)
 
 
-@dataclass(frozen=True)
-class _FileEntry:
+class _FileEntry(NamedTuple):
     key: str
     relative: Path
     size: int

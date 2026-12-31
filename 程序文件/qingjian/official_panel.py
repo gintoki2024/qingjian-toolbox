@@ -10,10 +10,10 @@ from PySide6.QtWidgets import (
     QSizePolicy, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .core.official_ops import validate_official_options
+from .platform_support import document_font_choices
 
 
-FONTS = ["仿宋", "楷体", "黑体", "宋体", "方正小标宋简体", "微软雅黑"]
+FONTS = document_font_choices(["仿宋", "楷体", "黑体", "宋体", "方正小标宋简体", "微软雅黑"])
 SEQUENCES = ["一、", "（一）", "1.", "（1）", "第一条", "一是", "不识别"]
 DOC_TYPES = ["通知", "请示", "报告", "函", "批复", "会议纪要"]
 
@@ -254,6 +254,7 @@ class OfficialPanel(QWidget):
         self.layout_changed.emit()
 
     def options(self):
+        from .core.official_ops import validate_official_options
         values = {"profile": self.profile.currentData(), "doc_type": self.doc_type.currentText(), "operation": self.operation.currentData()}
         for key, control in self.controls.items():
             if isinstance(control, QComboBox):
@@ -273,6 +274,7 @@ class OfficialPanel(QWidget):
         return validate_official_options(values)
 
     def set_options(self, values, enabled=None):
+        from .core.official_ops import validate_official_options
         values = validate_official_options(values)
         loading = self._loading
         self._loading = True
@@ -312,6 +314,7 @@ class OfficialPanel(QWidget):
         self.set_options({"profile": self.profile.currentData(), "doc_type": self.doc_type.currentText()})
 
     def load_terms(self):
+        from .core.official_ops import validate_official_options
         path, _ = QFileDialog.getOpenFileName(self, "选择本地错词库", "", "文本词库 (*.txt);;所有文件 (*)")
         if not path:
             return

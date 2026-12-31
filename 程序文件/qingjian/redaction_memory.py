@@ -14,6 +14,8 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
+from .core.secure_store import decode_private_bytes, encode_private_bytes, restrict_private_file
+
 MAX_RULES = 5000
 MAX_GROUPS = 200
 MAX_FILE_SIZE = 10 * 1024 * 1024
@@ -133,6 +135,7 @@ class RedactionMemoryStore:
                 encoded = stream.read(MAX_FILE_SIZE + 1)
             if len(encoded) > MAX_FILE_SIZE:
                 raise ValueError("记忆库文件超过大小限制。")
+            encoded = decode_private_bytes(encoded)
             data = json.loads(encoded.decode("utf-8-sig"), parse_constant=_reject_constant,
                               object_pairs_hook=_unique_object)
             if not isinstance(data, dict) or type(data.get("schema_version")) is not int or data["schema_version"] != 1:
@@ -184,6 +187,7 @@ class RedactionMemoryStore:
             encoded = json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
             if len(encoded) > MAX_FILE_SIZE:
                 raise ValueError("脱敏记忆库已超过 10 MB，请减少规则内容或规则组。")
+            encoded = encode_private_bytes(encoded)
             if self.path is not None:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 descriptor, filename = tempfile.mkstemp(prefix=".qingjian-redaction-", suffix=".tmp", dir=self.path.parent)
@@ -195,6 +199,7 @@ class RedactionMemoryStore:
                     stream.flush()
                     os.fsync(stream.fileno())
                 os.replace(staged, self.path)
+                restrict_private_file(self.path)
         except OSError:
             self.last_error = "脱敏记忆库保存失败，请检查保存位置是否可写及磁盘空间。此次修改未保存。"
             raise OSError(self.last_error) from None

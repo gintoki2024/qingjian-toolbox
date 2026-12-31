@@ -176,7 +176,10 @@ def needs_preservation(root, project, home):
         return True
     if any(row.get('project') and _inside(root, package_root(row['project'])) for row in _entries()):
         return True
-    return any(_PACKAGE.fullmatch(parent.name) for parent in (Path(root), *Path(root).parents))
+    # A common wrapper also containing the selected home cannot be preserved
+    # by copying into that same wrapper. Only a separate release needs migration.
+    return any(_PACKAGE.fullmatch(parent.name) and not _inside(home, parent)
+               for parent in (Path(root), *Path(root).parents))
 
 
 @contextlib.contextmanager

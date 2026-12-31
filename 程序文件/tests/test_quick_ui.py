@@ -399,7 +399,7 @@ class QuickChannelUITests(unittest.TestCase):
             settings = self.root / "quick-settings.json"
             self.assertEqual(json.loads(settings.read_text(encoding="utf-8"))["url_folder"], str(destination))
             url = f"http://127.0.0.1:{server.server_port}/article"
-            with patch.dict(os.environ, {"NO_PROXY": "127.0.0.1,localhost", "HTTP_PROXY": "", "HTTPS_PROXY": ""}):
+            with patch.dict(os.environ, {"NO_PROXY": "127.0.0.1,localhost", "HTTP_PROXY": "", "HTTPS_PROXY": "", "QINGJIAN_ALLOW_PRIVATE_WEB": "1"}):
                 self.clipboard(urls=[QUrl(url)], text="浏览器提供的网页标题")
                 QTest.mouseClick(self.floating.paste_button, Qt.MouseButton.LeftButton)
                 self.assertIsNone(self.window.worker)

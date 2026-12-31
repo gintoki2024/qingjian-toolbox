@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+from ..platform_support import default_document_font
+
 import base64
 import binascii
 from email import policy
 from email.parser import BytesParser
 import io
+import ipaddress
 import math
 import os
 import re
+import socket
 import tempfile
 import time
 import warnings as python_warnings
@@ -57,6 +61,55 @@ def _http_url(value: str) -> str:
     return value
 
 
+def _is_public_ip(addr: str) -> bool:
+    """Return True only when an IP is globally routable (not loopback/private/link-local/reserved)."""
+    try:
+        ip = ipaddress.ip_address(addr.split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if hasattr(ip, "is_global") and not ip.is_global:
+        return False
+    return not (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def _validate_network_target(url: str, *, allow_private: bool = False) -> str:
+    """Validate URL scheme and reject loopback/private/metadata targets (SSRF guard)."""
+    _http_url(url)
+    if allow_private:
+        return url
+    parsed = urlsplit(url)
+    hostname = (parsed.hostname or "").strip(".").lower()
+    if not hostname or hostname == "localhost" or hostname.endswith((".localhost", ".local", ".internal")):
+        raise ValueError("已阻止访问本机、局域网或保留地址以防 SSRF；如需转换内网网页，请显式开启允许局域网访问。")
+    try:
+        ipaddress.ip_address(hostname.split("%", 1)[0])
+        is_literal_ip = True
+    except ValueError:
+        is_literal_ip = False
+    if is_literal_ip:
+        if not _is_public_ip(hostname):
+            raise ValueError("已阻止访问本机、局域网或保留地址以防 SSRF；如需转换内网网页，请显式开启允许局域网访问。")
+        return url
+    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return url
+    resolved_ips = [info[4][0] for info in infos if info and len(info) >= 5 and info[4]]
+    if resolved_ips and any(not _is_public_ip(ip) for ip in resolved_ips):
+        raise ValueError("已阻止访问解析至本机或局域网的地址以防 SSRF；如需转换内网网页，请显式开启允许局域网访问。")
+    return url
+
+
 def _archive_key(value: str) -> str:
     """Normalize an archive lookup key without opening a URL or a local path."""
     value = value.strip()
@@ -85,9 +138,10 @@ def _archive_parts(message):
 
 
 class _Reader:
-    def __init__(self, source: str | Path, timeout: int):
+    def __init__(self, source: str | Path, timeout: int, *, allow_private: bool = False):
         self.source = source
         self.timeout = timeout
+        self.allow_private = bool(allow_private or os.environ.get("QINGJIAN_ALLOW_PRIVATE_WEB") == "1")
         self.deadline = time.monotonic() + min(120, max(30, timeout * 3))
         self.used = 0
         self.session = None
@@ -97,7 +151,7 @@ class _Reader:
         self.archive_resources: dict[str, bytes] | None = None
 
     def _download(self, url: str, limit: int, html: bool = False) -> bytes:
-        _http_url(url)
+        _validate_network_target(url, allow_private=self.allow_private)
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise ValueError("网页处理已达到总时间上限，请减少图片数量后重试。")
@@ -107,7 +161,8 @@ class _Reader:
             self.session.headers.update({"User-Agent": "QingjianLocalToolbox/1.0 (HTML to Word)",
                                          "Accept": "text/html,application/xhtml+xml,image/*;q=0.8"})
         try:
-            headers = {"Referer": self.base_url} if self.base_url and not html else {}
+            same_origin = bool(self.base_url and urlsplit(url).netloc.lower() == urlsplit(self.base_url).netloc.lower())
+            headers = {"Referer": self.base_url} if (self.base_url and not html and same_origin) else {}
             response = self._response(url, headers)
             with response:
                 response.raise_for_status()
@@ -149,8 +204,10 @@ class _Reader:
             raise ValueError("网页访问失败，请检查链接、网络和证书。") from exc
 
     def _response(self, url: str, headers: dict):
-        """Count redirects against the same page-wide deadline."""
+        """Count redirects against the same page-wide deadline and guard every hop."""
+        started_https = urlsplit(url).scheme.lower() == "https"
         for redirect in range(5):
+            _validate_network_target(url, allow_private=self.allow_private)
             remaining = self.deadline - time.monotonic()
             if remaining <= 0:
                 raise ValueError("网页处理已达到总时间上限，请减少图片数量后重试。")
@@ -165,7 +222,10 @@ class _Reader:
                 raise ValueError("网页重定向次数过多，请使用文章的最终链接。")
             if not location:
                 raise ValueError("网页返回了没有目标地址的重定向。")
-            url = _http_url(urljoin(response_url, location))
+            next_url = _validate_network_target(urljoin(response_url, location), allow_private=self.allow_private)
+            if started_https and urlsplit(next_url).scheme.lower() == "http":
+                raise ValueError("已阻止从 HTTPS 重定向降级为明文 HTTP。")
+            url = next_url
         raise ValueError("网页重定向次数过多。")
 
     def html(self) -> bytes | str:
@@ -322,14 +382,19 @@ class _Reader:
 
 
 def _font(style):
-    style.font.name = "宋体"
+    style.font.name = default_document_font("宋体")
     style.font.color.rgb = RGBColor(0, 0, 0)
     rpr = style.element.get_or_add_rPr()
     fonts = rpr.find(qn("w:rFonts"))
     if fonts is None:
         fonts = OxmlElement("w:rFonts")
         rpr.insert(0, fonts)
-    fonts.set(qn("w:eastAsia"), "宋体")
+    # A Word template's theme font takes precedence over the explicit family.
+    # These are newly generated article styles, so retain the selected platform
+    # default rather than mixing theme fallback glyphs in exported PDFs.
+    for theme in ("asciiTheme", "hAnsiTheme", "eastAsiaTheme", "cstheme", "csTheme"):
+        fonts.attrib.pop(qn("w:" + theme), None)
+    fonts.set(qn("w:eastAsia"), default_document_font("宋体"))
 
 
 def _text(node: Tag) -> str:
@@ -544,7 +609,8 @@ def webpage_to_word(source: str | Path, target: Path, options: dict) -> dict:
     include_images = options.get("include_images", True)
     if not isinstance(include_images, bool):
         raise ValueError("是否包含图片必须为布尔值。")
-    reader = _Reader(source, timeout)
+    allow_private = bool(options.get("allow_private_network", False))
+    reader = _Reader(source, timeout, allow_private=allow_private)
     temp = None
     try:
         html = reader.html()

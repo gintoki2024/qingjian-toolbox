@@ -9,10 +9,6 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import __version__
-from .core.conversion import convert_word, pdf_to_word
-from .core.image_ops import crop_image
-from .core.web_ops import webpage_to_word
-from .core.word_ops import process_word
 
 SUPPORTED = {
     "word": {".docx", ".doc", ".txt"},
@@ -86,6 +82,32 @@ def output_path(mode: str, source: str, folder: Path, options: dict, index: int)
             suffix = "." + options["format"]
     # Stable numeric prefix disambiguates identical names from different folders.
     return folder / f"{index + 1:03d}_{stem[:180]}{suffix}"
+
+
+# Keep the batch-level callables patchable while loading only the selected backend.
+def convert_word(source, target, options):
+    from .core.conversion import convert_word
+    return convert_word(source, target, options)
+
+
+def pdf_to_word(source, target, options):
+    from .core.conversion import pdf_to_word
+    return pdf_to_word(source, target, options)
+
+
+def crop_image(source, target, options):
+    from .core.image_ops import crop_image
+    return crop_image(source, target, options)
+
+
+def webpage_to_word(source, target, options):
+    from .core.web_ops import webpage_to_word
+    return webpage_to_word(source, target, options)
+
+
+def process_word(source, target, options):
+    from .core.word_ops import process_word
+    return process_word(source, target, options)
 
 
 def dispatch(mode: str, source: str, target: Path, options: dict) -> dict:

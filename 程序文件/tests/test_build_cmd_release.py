@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 import json
 
-from build_cmd import export_runtime_licenses
+from build_cmd import export_runtime_licenses, should_include_in_full
 
 
 class InstalledDistribution:
@@ -49,17 +49,7 @@ def test_release_notices_replace_old_versions_and_preserve_native_licenses(tmp_p
     assert 'source_base' not in json.dumps(result)
 
 
-def test_release_keeps_vendored_calendar_origin(tmp_path):
-    project, program = tmp_path / 'project', tmp_path / 'program'
-    calendar = project / 'lunar_python'
-    calendar.mkdir(parents=True)
-    program.mkdir()
-    origin = {'name': 'calendar-example', 'version': '1.0', 'upstream': 'https://example.invalid/calendar',
-              'license': 'MIT', 'sha256': 'a' * 64}
-    (calendar / '来源.json').write_text(json.dumps(origin), encoding='utf-8')
-    (calendar / 'LICENSE.txt').write_text('calendar notice', encoding='utf-8')
-    with patch('build_cmd.runtime_dependencies', return_value={}):
-        inventory = export_runtime_licenses(project, program)
-    assert inventory[0]['vendored_unmodified']
-    assert inventory[0]['source_sha256'] == origin['sha256']
-    assert (program / 'licenses/lunar_python/LICENSE.txt').read_text(encoding='utf-8') == 'calendar notice'
+def test_full_release_excludes_all_project_executables():
+    for name in ('launcher.exe', 'qingjian/assets/extra.EXE', 'launcher/portable/Helper.Exe'):
+        assert not should_include_in_full(name)
+    assert should_include_in_full('qingjian/workleaf.py')

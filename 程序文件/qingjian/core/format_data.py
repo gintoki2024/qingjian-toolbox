@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+from contextlib import closing
 from datetime import date, datetime
 import json
 from pathlib import Path
@@ -130,17 +131,13 @@ def read_table(source, cancel=None, options=None):
 
     if source.suffix.lower() == '.xlsx':
         from openpyxl import load_workbook
-        book = load_workbook(source, read_only=True, data_only=False, keep_links=False)
-        try:
-            selected = options.get('sheet')
-            if selected and str(selected) not in book.sheetnames:
-                raise ValueError('未找到指定工作表：' + str(selected))
-            if not selected and len(book.worksheets) != 1:
-                raise ValueError('该文件有多个工作表，请先在表格工具中选择或拆分工作表后转换。')
-            sheet = book[str(selected)] if selected else book.worksheets[0]
-            collect(sheet.iter_rows(values_only=True))
-        finally:
-            book.close()
+        from .format_tables import _target_sheets, _workbook_rows
+        with (
+            closing(load_workbook(source, read_only=True, data_only=True, keep_links=False)) as book,
+            closing(load_workbook(source, read_only=True, data_only=False, keep_links=False)) as formulas,
+        ):
+            sheet, = _target_sheets(book, options)
+            collect(_workbook_rows(sheet, formulas[sheet.title], options))
     else:
         from .format_tables import _text_rows
         collect(_text_rows(source, options, []))
@@ -185,7 +182,7 @@ def _cell(value):
     return '' if value is None else value
 
 
-def write_table(data, target, cancel=None):
+def write_table(data, target, cancel=None, options=None):
     rows = _rows(data)
     headers = list(dict.fromkeys(str(key) for row in rows for key in row))
     if len(headers) > 16384:
@@ -215,12 +212,15 @@ def write_table(data, target, cancel=None):
         book.save(target)
         book.close()
     else:
-        with target.open('w', encoding='utf-8-sig', newline='') as stream:
-            writer = csv.writer(stream, delimiter='\t' if target.suffix.lower() == '.tsv' else ',')
-            writer.writerow(headers)
+        from .format_tables import _encoding, _delimiter, sanitize_csv_value
+        options = options or {}
+        delimiter = _delimiter(options, target.suffix.lower())
+        with target.open('x', encoding=_encoding(options), newline='') as stream:
+            writer = csv.writer(stream, delimiter=delimiter)
+            writer.writerow(sanitize_csv_value(key, warnings) for key in headers)
             for row in rows:
                 ensure_cancel(cancel)
-                writer.writerow([_cell(row.get(key)) for key in headers])
+                writer.writerow(sanitize_csv_value(_cell(row.get(key)), warnings) for key in headers)
     return warnings
 
 
@@ -362,7 +362,7 @@ def convert(source, target, options=None):
         data = read_data(source, cancel, options)
     warnings = []
     if out in TABLES:
-        warnings += write_table(data, target, cancel)
+        warnings += write_table(data, target, cancel, options)
     elif out == '.vcf':
         write_contacts(data, target)
     elif out == '.ics':

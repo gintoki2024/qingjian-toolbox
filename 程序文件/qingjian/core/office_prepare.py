@@ -19,6 +19,7 @@ from lxml import etree
 
 from .common import (CancelledError, atomic_write, ensure_cancel, expand_inputs,
                      make_result, notify, unique_path, write_report_book)
+from .office_specs import OFFICE_PREPARE_SPECS as TOOL_SPECS
 
 MAX_MEMBERS = 20000
 MAX_BYTES = 512 * 1024 * 1024
@@ -38,34 +39,6 @@ _REV_UNSUPPORTED = {"cellIns", "cellDel", "cellMerge", "numberingChange", "custo
                     "customXmlMoveToRangeStart", "customXmlMoveToRangeEnd", "conflictIns", "conflictDel"}
 _IDENTITY = {"creator", "lastModifiedBy", "lastPrinted", "Company", "Manager"}
 
-
-def _field(key, title, kind="text", default="", **kwargs):
-    return dict(key=key, title=title, kind=kind, default=default, **kwargs)
-
-
-TOOL_SPECS = {
-    "submission_preflight": dict(title="报送前隐藏信息检查", nav="报送前检查", group="材料核查",
-        extensions={".docx", ".xlsx", ".xlsm", ".pptx"},
-        description="检查批注、修订、身份属性、隐藏内容、外链和嵌入对象，按选项生成清理副本。",
-        note="原件始终保留。隐藏业务内容、外链、宏及自定义属性只报告，不自动删除；不执行宏或访问外链。数字签名文件只检查。复杂结构修订不支持自动接受/拒绝时会跳过该文件。",
-        fields=[_field("action", "处理方式", "choice", "inspect", choices=[("只检查并输出清单", "inspect"), ("检查并生成清理副本", "clean")]),
-                _field("clear_properties", "清除作者、最后修改人、公司等身份属性", "bool", False, when=("action", ["clean"])),
-                _field("remove_comments", "移除批注（含表格备注/线程批注）", "bool", False, when=("action", ["clean"])),
-                _field("revision_action", "Word已有修订", "choice", "keep", choices=[("保留修订", "keep"), ("接受已有修订", "accept"), ("拒绝已有修订", "reject")], when=("action", ["clean"])),
-                _field("remove_ppt_notes", "清空PPT演讲者备注文字", "bool", False, when=("action", ["clean"])),
-                _field("recursive", "包含子文件夹", "bool", True)]),
-    "ppt_prepare": dict(title="PPT批量整理与检查", nav="PPT整理检查", group="文档自动化", extensions={".pptx"},
-        description="检查字体、显式字号、隐藏页、备注和页面比例，按需统一文本字体、字号并添加页码。",
-        note="仅处理普通文本框和表格文字；母版、布局、图表、SmartArt和嵌入对象保留。未指定字体/字号时保持原值；字体是否安装、替换后是否溢出需在PowerPoint中复核。隐藏页保留且参与连续编号。数字签名文件只检查。",
-        fields=[_field("action", "处理方式", "choice", "inspect", choices=[("只检查", "inspect"), ("检查并生成整理副本", "prepare")]),
-                _field("font_name", "统一字体", "text", "", placeholder="留空保持，例如：微软雅黑", when=("action", ["prepare"])),
-                _field("font_size", "统一字号（磅，0表示保持）", "float", 0, minimum=0, maximum=400, decimals=1, when=("action", ["prepare"])),
-                _field("min_font_size", "字号检查下限（磅）", "float", 12, minimum=1, maximum=400, decimals=1),
-                _field("max_font_size", "字号检查上限（磅）", "float", 40, minimum=1, maximum=400, decimals=1),
-                _field("add_page_numbers", "添加或更新青简页码", "bool", False, when=("action", ["prepare"])),
-                _field("page_number_start", "起始页码", "int", 1, minimum=0, maximum=1000000, when=("action", ["prepare"])),
-                _field("recursive", "包含子文件夹", "bool", True)]),
-}
 
 GUIDES = {
     "submission_preflight": dict(intro="在报送前找到文档里不容易看到的信息，先检查再选择清理项。",

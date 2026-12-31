@@ -1,6 +1,8 @@
 """Small, explicit drop targets for immediate conversions on the home page."""
 from __future__ import annotations
 
+from .platform_support import shortcut_text
+
 import json
 import os
 import tempfile
@@ -133,8 +135,8 @@ class QuickActionCard(QPushButton):
         self._compact = False
         self.setObjectName("quickCard")
         self.setAccessibleName(self.spec["title"] + "，拖入或粘贴后立即转换")
-        self.setAccessibleDescription(self.spec["description"] + "；点击选择文件，Ctrl+V 粘贴。")
-        self.setToolTip(self.spec["description"] + "\n点击选择文件；拖入即转；选中卡片后按 Ctrl+V 粘贴文件或链接。")
+        self.setAccessibleDescription(shortcut_text(self.spec["description"] + "；点击选择文件，Ctrl+V 粘贴。"))
+        self.setToolTip(shortcut_text(self.spec["description"] + "\n点击选择文件；拖入即转；选中卡片后按 Ctrl+V 粘贴文件或链接。"))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAcceptDrops(True)
@@ -184,7 +186,7 @@ class QuickActionCard(QPushButton):
         self.glyph_label.setFixedSize(22 if compact else 27, 22 if compact else 27)
         self.title_label.setWordWrap(not compact)
         self.description_label.setVisible(not compact)
-        self.hint_label.setText(_COMPACT_TYPES[self.action_id] if compact else "拖入即转  ·  点击选择  ·  Ctrl+V")
+        self.hint_label.setText(shortcut_text(_COMPACT_TYPES[self.action_id] if compact else "拖入即转  ·  点击选择  ·  Ctrl+V"))
         self.updateGeometry()
 
     def _menu(self, point):

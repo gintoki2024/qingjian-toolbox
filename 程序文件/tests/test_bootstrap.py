@@ -423,10 +423,10 @@ def test_source_handoff_uses_selected_shared_python(project, tmp_path, monkeypat
     monkeypatch.setenv("QINGJIAN_RUNTIME_HOME", str(tmp_path / "runtime"))
     with patch("bootstrap.check_environment", return_value={"ready": False}), \
          patch("bootstrap.subprocess.Popen") as popen:
-        assert bootstrap.start_source(project, ["--notebook"]) is False
+        assert bootstrap.start_source(project, ["--converter"]) is False
     command = popen.call_args.args[0]
     assert command[:3] == [str(launcher), "--python", sys.executable]
-    assert command[-2:] == ["--", "--notebook"]
+    assert command[-2:] == ["--", "--converter"]
 
 
 @pytest.mark.parametrize("no_user_site,isolated,no_site", [(1, 0, 0), (0, 1, 0), (1, 1, 0), (0, 0, 1)])
@@ -439,9 +439,9 @@ def test_source_with_user_site_disabled_restarts_in_standard_user_site_mode(proj
          patch("bootstrap.prepare_environment", side_effect=AssertionError("already ready; do not install")), \
          patch.object(sys, "flags", types.SimpleNamespace(no_user_site=no_user_site, isolated=isolated, no_site=no_site)), \
          patch("bootstrap.subprocess.Popen") as popen:
-        assert bootstrap.start_source(project, ["--notebook"]) is False
+        assert bootstrap.start_source(project, ["--converter"]) is False
     command = popen.call_args.args[0]
-    assert command == [sys.executable, "-E", "-X", "utf8", str(project / "main.py"), "--notebook"]
+    assert command == [sys.executable, "-E", "-X", "utf8", str(project / "main.py"), "--converter"]
     assert "-I" not in command and "-s" not in command
     assert popen.call_args.kwargs["env"]["QINGJIAN_BOOTSTRAP_READY"] == bootstrap.environment_stamp(project, sys.executable)
     assert "QINGJIAN_BOOTSTRAP_READY" not in os.environ
@@ -455,9 +455,9 @@ def test_source_without_launcher_restarts_prepared_interpreter_with_same_flags(p
     with patch("bootstrap.check_environment", return_value={"ready": False}), \
          patch("bootstrap.prepare_environment", return_value=ready) as prepare, \
          patch("bootstrap.subprocess.Popen") as popen:
-        assert bootstrap.start_source(project, ["--notebook"]) is False
+        assert bootstrap.start_source(project, ["--converter"]) is False
     assert prepare.call_count == 1
-    assert popen.call_args.args[0] == [python, "-E", "-X", "utf8", str(project / "main.py"), "--notebook"]
+    assert popen.call_args.args[0] == [python, "-E", "-X", "utf8", str(project / "main.py"), "--converter"]
     assert popen.call_args.kwargs["env"]["QINGJIAN_BOOTSTRAP_READY"] == "prepared-token"
     assert "QINGJIAN_BOOTSTRAP_READY" not in os.environ
 

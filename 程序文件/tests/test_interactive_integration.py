@@ -14,8 +14,6 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from qingjian.app import MODES, Window
 from qingjian.core.search_session import SearchReport
 from qingjian.guides import build_example, guide_html
-from qingjian.notebook_runtime import NotebookController
-from qingjian.notebook_store import NotebookStore
 
 
 def until(predicate, seconds=10):
@@ -61,9 +59,9 @@ def test_main_routes_to_window_without_export_worker_or_result_folder(toolbox, t
     with patch("qingjian.app.ToolWorker", side_effect=AssertionError("export worker must not run")):
         toolbox.start_task()
         dialog = toolbox.interactive_dialogs[mode]
-        assert toolbox._busy and toolbox.worker is None
-        assert toolbox._interactive_owner is dialog
-        until(lambda: not toolbox._busy)
+        assert toolbox.readonly_is_busy() and not toolbox._busy and toolbox.worker is None
+        assert dialog in toolbox._readonly_owners
+        until(lambda: not toolbox.readonly_is_busy())
     assert dialog.isVisible() and not dialog.is_busy()
     assert not output.exists() and toolbox.profile_store.history == []
     assert toolbox.last_result is None and toolbox.active_context is None
@@ -106,65 +104,61 @@ def test_search_holds_shared_slot_until_finished_and_main_can_cancel(toolbox, tm
     try:
         toolbox.start_task()
         until(started.is_set)
-        owner = toolbox._interactive_owner
-        assert owner is not None and toolbox._busy
-        assert toolbox.converter_window.running and not toolbox._quick_active
-        assert not toolbox.start_quick_action("image_to_jpg", [str(source)])
-        assert not toolbox.open_interactive_tool("find_duplicates", [source], {})
+        owner = toolbox.interactive_dialogs["content_search"]
+        assert owner is not None and owner.is_busy()
+        # Read-only search runs in its own slot without locking the main window or converter.
+        assert toolbox.readonly_is_busy() and not toolbox._busy
+        assert not toolbox.converter_window.running
+        # Cannot re-enter the same already-running search dialog.
+        assert not toolbox.open_interactive_tool("content_search", [source], {"query": "项目甲"})
         with patch.object(QMessageBox, "information") as message:
             assert not toolbox.close()
         message.assert_called_once()
         assert toolbox.isVisible()
-        toolbox.stop_task()
+        owner.cancel_task()
         assert owner.worker.isInterruptionRequested()
-        assert toolbox._busy and not toolbox.stop_button.isEnabled()
     finally:
         release.set()
-    until(lambda: not toolbox._busy)
-    assert toolbox._interactive_owner is None and owner.report.cancelled
+    until(lambda: not toolbox.readonly_is_busy())
+    assert owner.report.cancelled
     assert not toolbox.converter_window.running
 
 
-def test_cached_results_cannot_rescan_or_move_during_another_task(toolbox, tmp_path):
+def test_cached_results_allow_readonly_rescan_but_block_write_move_during_heavy_task(toolbox, tmp_path):
     sources, options = build_example("find_duplicates", tmp_path / "practice")
     toolbox.open_interactive_tool("find_duplicates", sources, options)
-    until(lambda: not toolbox._busy)
+    until(lambda: not toolbox.readonly_is_busy())
     dialog = toolbox.interactive_dialogs["find_duplicates"]
     dialog.select_redundant()
     toolbox.set_busy(True)
     try:
         with patch("qingjian.duplicates_ui.QMessageBox.information"):
-            assert not dialog.start_scan()
+            # Write operation (move) must still be blocked while a heavy task owns the write slot.
             assert not dialog.start_batch("move", tmp_path)
-        assert not dialog.is_busy() and len(dialog.selected_paths()) == 2
+            # Read-only rescan is allowed concurrently.
+            assert dialog.start_scan()
+        until(lambda: not dialog.is_busy())
     finally:
         toolbox.set_busy(False)
 
 
-def test_appearance_and_snap_register_main_converter_and_both_notebook_windows(toolbox, tmp_path):
-    controller = NotebookController(NotebookStore(tmp_path / "notebook.json"), enable_tray=False, test_mode=True)
-    controller.window_created.connect(toolbox.register_notebook_windows)
-    try:
-        toolbox.appearance.update_settings(opacity=.72, snap_enabled=False)
-        toolbox.show_converter()
-        assert controller.show_window()
-        QApplication.processEvents()
-        windows = [toolbox, toolbox.converter_window, *controller.window.owned_windows()]
-        for window in windows:
-            assert window in toolbox.window_snap._windows
-            assert window.windowOpacity() == pytest.approx(.72, abs=.005)
-        assert not toolbox.window_snap.is_enabled()
-        toolbox.show_appearance()
-        toolbox.appearance_dialog.opacity_slider.setValue(83)
-        toolbox.appearance_dialog.snap_check.setChecked(True)
-        for window in [*windows, toolbox.appearance_dialog]:
-            assert window.windowOpacity() == pytest.approx(.83, abs=.005)
-        assert toolbox.window_snap.is_enabled()
-        toolbox.appearance_dialog.accept()
-        assert toolbox.appearance.path.is_file()
-    finally:
-        controller.shutdown()
-        controller.deleteLater()
+def test_appearance_and_snap_register_main_and_converter(toolbox):
+    toolbox.appearance.update_settings(opacity=.72, snap_enabled=False)
+    toolbox.show_converter()
+    QApplication.processEvents()
+    windows = [toolbox, toolbox.converter_window]
+    for window in windows:
+        assert window in toolbox.window_snap._windows
+        assert window.windowOpacity() == pytest.approx(.72, abs=.005)
+    assert not toolbox.window_snap.is_enabled()
+    toolbox.show_appearance()
+    toolbox.appearance_dialog.opacity_slider.setValue(83)
+    toolbox.appearance_dialog.snap_check.setChecked(True)
+    for window in [*windows, toolbox.appearance_dialog]:
+        assert window.windowOpacity() == pytest.approx(.83, abs=.005)
+    assert toolbox.window_snap.is_enabled()
+    toolbox.appearance_dialog.accept()
+    assert toolbox.appearance.path.is_file()
 
 
 def test_main_forwards_native_title_bar_moves_to_snap_manager(toolbox):

@@ -472,7 +472,13 @@ def environment_stamp(project, python):
     value = hashlib.sha256(str(Path(project).resolve()).encode("utf-8"))
     value.update(str(Path(python).absolute()).casefold().encode("utf-8"))
     for name in ("requirements.txt", "runtime-sources.json", "bootstrap.py", "startup_native.py", "startup_shared.py", "native-sources.json", "bootstrap-wheels.json"):
-        value.update((Path(project) / name).read_bytes())
+        path = Path(project) / name
+        if name == "bootstrap-wheels.json" and not path.exists():
+            # Complete CMD packages never install wheels and omit their index.
+            marker = Path(project) / "cmd-package.json"
+            if marker.is_file() and json.loads(marker.read_text(encoding="utf-8")).get("mode") == "offline":
+                continue
+        value.update(path.read_bytes())
     return value.hexdigest()
 
 
@@ -675,7 +681,7 @@ def prepare_environment(project=PROJECT, python=None, home=None, emit=lambda val
         emit({"event": "progress", "message": "正在检查本地 Python 与运行组件", "python": str(python)})
         probe = probe_python(python, project)
         if not probe["supported"]:
-            raise BootstrapError("需要 Python 3.10–3.14 的64位环境。请双击“启动青简工具箱.exe”自动准备专用Python。")
+            raise BootstrapError("需要 Python 3.10–3.14 的64位环境。请双击根目录的“启动青简工具箱.cmd”启动。")
         if not probe["ready"]:
             if offline:
                 raise BootstrapError("当前 Python 缺少运行组件，离线模式未下载。请联网启动一次，或使用完整便携版。")
@@ -715,7 +721,8 @@ def start_source(project=PROJECT, argv=None):
             arguments = ['--project', str(project), '--', *argv]
         if not python.is_file() or not entry.is_file():
             raise BootstrapError('CMD包启动文件缺失，请完整解压后重试。')
-        code = subprocess.call([str(python), *PYTHON_FLAGS, '-B', str(entry), *arguments], cwd=project,
+        flags = PYTHON_FLAGS if mode['mode'] == 'offline' else [*PYTHON_FLAGS, '-B']
+        code = subprocess.call([str(python), *flags, str(entry), *arguments], cwd=project,
                                env=child_environment())
         if code:
             raise BootstrapError('CMD源码启动未完成，退出码：' + str(code))

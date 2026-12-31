@@ -7,6 +7,8 @@ This module never saves a document and proofreading never replaces wording.
 """
 from __future__ import annotations
 
+from ..platform_support import default_document_font
+
 import math
 import re
 from copy import deepcopy
@@ -171,7 +173,7 @@ def validate_official_options(options: dict | None = None) -> dict:
     if result["top_cm"] + result["bottom_cm"] > 25:
         raise ValueError("上下页边距之和过大。")
     for key, default in (("body_font", "仿宋"), ("title_font", "方正小标宋简体")):
-        result[key] = _text_option(options.get(key, default), key, limit=80)
+        result[key] = _text_option(options.get(key, default_document_font(default)), key, limit=80)
     result["company_name"] = _text_option(options.get("company_name", ""), "标准单位名称", allow_empty=True)
     custom = options.get("custom_terms", "")
     if isinstance(custom, dict):
@@ -213,7 +215,7 @@ def validate_official_options(options: dict | None = None) -> dict:
                     raise ValueError(f"第 {level} 级标题正则无效：{exc}") from exc
         result["headings"].append({
             "level": level, "sequence": sequence,
-            "font": _text_option(source.get("font", font), "标题字体", limit=80),
+            "font": _text_option(source.get("font", default_document_font(font)), "标题字体", limit=80),
             "size": _number(source.get("size", 16), "标题字号", 6, 72), "keywords": keytext,
         })
     return result

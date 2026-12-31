@@ -17,42 +17,8 @@ from pathlib import Path
 
 from .common import (CancelledError, atomic_write, ensure_cancel, expand_inputs,
                      make_result, notify, safe_name, unique_path, write_report_book)
-from .content_ops import EXTENSIONS, _iter_units, _zip_check
-
-
-def _field(key, title, kind="text", default="", **kwargs):
-    return dict(key=key, title=title, kind=kind, default=default, **kwargs)
-
-
-TOOL_SPECS = {
-    "document_compare": dict(
-        title="文档版本比对", nav="文档版本比对", group="材料核查",
-        description="对照两份Word、电子PDF或文本，定位文字的新增、删除和修改。",
-        note="队列第一份为旧版，第二份为新版。按段落、表格行或PDF页比较文字，输出HTML对照与Excel清单；不比较图片或排版，不识别扫描PDF。",
-        extensions={".docx", ".pdf", ".txt", ".md"},
-        fields=[_field("ignore_whitespace", "比较时忽略空白差异", "bool", True),
-                _field("password", "PDF打开密码", "password", "")]),
-    "material_consistency": dict(
-        title="跨材料一致性核查", nav="跨材料一致性", group="材料核查",
-        description="按指定关键词或正则提取字段，核对各份材料中的取值与预期。",
-        note="每个字段在每份文件中都检查；所有命中保留来源。关键词方式读取同一行中关键词后的值，表格相邻单元格用制表符分隔。只执行明确规则，不判断语义；图片不识别。",
-        extensions=set(EXTENSIONS),
-        fields=[_field("rules", "核查字段（可添加多组）", "rules", [],
-                       columns=[("name", "字段名"), ("pattern", "定位关键词或正则"), ("expected", "预期值（可留空）")]),
-                _field("match_kind", "定位方式", "choice", "keyword", choices=[("关键词后取值", "keyword"), ("正则提取", "regex")]),
-                _field("ignore_whitespace", "比较时忽略空白差异", "bool", True),
-                _field("password", "PDF打开密码", "password", ""),
-                _field("recursive", "包含子文件夹", "bool", True)]),
-    "word_chapters": dict(
-        title="Word章节合并与拆分", nav="Word章节整理", group="文档自动化",
-        description="按标题级别拆分DOCX，或按文件队列合并成可编辑Word。",
-        note="拆分依据Word标题样式或大纲级别，标题前内容另存为前言；合并按队列顺序。常规正文、表格、图片、超链接、基本样式及编号予以保留。复杂分节、页眉页脚、脚注、批注修订、域与交叉引用会明确拦截，请先整理副本。",
-        extensions={".docx"},
-        fields=[_field("action", "处理方式", "choice", "split", choices=[("按标题级别拆分", "split"), ("按队列顺序合并", "merge")]),
-                _field("heading_level", "拆分标题级别", "int", 1, minimum=1, maximum=9, when=("action", ["split"])),
-                _field("page_break", "合并时每份文档另起一页", "bool", True, when=("action", ["merge"])),
-                _field("recursive", "包含子文件夹", "bool", False)]),
-}
+from .content_ops import _iter_units, _zip_check
+from .office_specs import DOCUMENT_REVIEW_SPECS as TOOL_SPECS
 
 
 GUIDES = {

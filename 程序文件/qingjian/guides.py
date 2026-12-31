@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import html
+from collections import ChainMap
 from pathlib import Path
 
+from .feature_registry import GUIDES as OFFICE_GUIDES
 
-GUIDES = {
+
+_BASE_GUIDES = {
     "content_search": {
         "intro": "不打开每一份文件，也能在本地材料中定位关键词，并直接阅读命中的段落。",
         "quick": "① 添加文件或文件夹　② 每行填写一个搜索词　③ 左侧选择文件，右侧查看命中段落。",
@@ -81,8 +84,7 @@ GUIDES = {
 }
 
 
-from .feature_registry import GUIDES as OFFICE_GUIDES
-GUIDES.update(OFFICE_GUIDES)
+GUIDES = ChainMap(_BASE_GUIDES, OFFICE_GUIDES)
 
 
 def guide_html(mode):

@@ -26,17 +26,23 @@ def window(tmp_path):
     QApplication.processEvents()
 
 
-def test_home_group_routes_clear_search_and_keep_all_tools_available(window):
-    # Home groups navigate to their full catalog, never start a task.
+def test_sidebar_group_routes_clear_search_and_keep_all_tools_available(window):
+    # Sidebar groups open a catalog. Workflow goes directly to its editor.
     window.resize(1280, 860)
     QApplication.processEvents()
     assert window.content_stack.currentWidget() is window.home_page
-    assert set(window.home_page.group_cards) == {group["id"] for group in TOOL_GROUPS}
     assert not hasattr(window.home_page, "quick_panel")
     assert not window.nav_scroll.isVisible()
     for group in TOOL_GROUPS:
         window.catalog_page.search_edit.setText("nonmatching stale query")
-        QTest.mouseClick(window.home_page.group_cards[group["id"]], Qt.MouseButton.LeftButton)
+        if group["id"] == "flow":
+            QTest.mouseClick(window.surface_buttons["workflow"], Qt.MouseButton.LeftButton)
+            assert window.mode == "workflow"
+            assert window.content_stack.currentWidget() is window.job_page
+            assert window.worker is None
+            window.show_surface("home")
+            continue
+        QTest.mouseClick(window.surface_buttons[group["id"]], Qt.MouseButton.LeftButton)
         QApplication.processEvents()
         assert window.content_stack.currentWidget() is window.catalog_page
         assert window.catalog_page.current_group == group["id"]
@@ -122,7 +128,7 @@ def test_busy_locks_all_navigation_and_queued_routes(window, tmp_path):
     window.open_scene("official")
     original = window.mode
     window.set_busy(True)
-    assert not window.home_page.group_section.isEnabled()
+    assert not window.home_page.quick_section.isEnabled()
     assert window.home_page.personal_panel.isEnabled()
     for name in window.surfaces:
         window.show_surface(name)

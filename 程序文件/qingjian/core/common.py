@@ -5,7 +5,11 @@ import contextlib
 import os
 import re
 import tempfile
+import threading
 from pathlib import Path
+
+# All PDFium entry points, including native object cleanup, share one lock.
+PDFIUM_LOCK = threading.RLock()
 
 
 class CancelledError(Exception):
@@ -77,6 +81,11 @@ def safe_name(value, fallback="未命名", limit=180):
         text = fallback
     if text.split(".", 1)[0].upper() in {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}:
         text = "_" + text
+    if os.name != "nt":
+        # APFS and other POSIX filesystems cap each filename by UTF-8 bytes.
+        # Leave headroom for suffixes/numbers instead of emitting a 540-byte
+        # filename when a Chinese title contains 180 ordinary characters.
+        return text.encode("utf-8", errors="ignore")[:min(limit, 240)].decode("utf-8", errors="ignore").rstrip(" .") or fallback
     return text.encode("utf-16-le", errors="ignore")[:limit * 2].decode("utf-16-le", errors="ignore").rstrip(" .") or fallback
 
 
@@ -192,3 +201,35 @@ def write_report_book(target, sheets):
 def make_result(outputs, changes, warnings=None, errors=None):
     return {"outputs": [str(p) for p in outputs], "changes": int(changes),
             "warnings": list(warnings or []), "errors": list(errors or [])}
+
+
+_XML_FORBIDDEN = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)\b", re.I)
+_NESTED_QUANTIFIER_RE = re.compile(
+    r"\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\s*(?:[+*?]|\{\s*\d+\s*,)"
+)
+
+
+def safe_xml_fromstring(data: bytes | str, *, max_bytes: int = 32 * 1024 * 1024):
+    """Parse XML safely with size bound and DOCTYPE/ENTITY rejection."""
+    from xml.etree import ElementTree as ET
+
+    raw = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+    if len(raw) > max_bytes:
+        raise ValueError("XML 内容超过大小上限，已停止解析。")
+    if _XML_FORBIDDEN.search(raw):
+        raise ValueError("不读取包含外部实体或文档类型声明的 XML。")
+    return ET.fromstring(raw)
+
+
+def validate_safe_regex(pattern: str, *, max_length: int = 2000) -> re.Pattern[str]:
+    """Reject excessively long or catastrophic-backtracking regex patterns."""
+    if not isinstance(pattern, str) or not pattern:
+        raise ValueError("正则表达式不能为空。")
+    if len(pattern) > max_length:
+        raise ValueError(f"正则表达式超过 {max_length} 字符上限，请简化规则。")
+    if _NESTED_QUANTIFIER_RE.search(pattern):
+        raise ValueError("检测到可能导致性能卡死的嵌套量词正则，请简化表达式。")
+    try:
+        return re.compile(pattern)
+    except re.error as exc:
+        raise ValueError(f"正则表达式无效：{exc}") from exc

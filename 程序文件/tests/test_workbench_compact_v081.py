@@ -1,4 +1,4 @@
-"""The personal area and every group remain usable in narrow windows."""
+"""The personal area and every shortcut remain usable in narrow windows."""
 from __future__ import annotations
 
 import unittest
@@ -7,7 +7,8 @@ from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from qingjian.workbench import HomePage, TOOL_GROUPS, TOOL_ITEMS, TaskCard, ToolCatalogPage
+from qingjian.profile import DEFAULT_PINNED_TOOLS
+from qingjian.workbench import HomePage, TOOL_ITEMS, TaskCard, ToolCatalogPage
 
 
 class CompactWorkbenchTests(unittest.TestCase):
@@ -42,70 +43,72 @@ class CompactWorkbenchTests(unittest.TestCase):
         self.assertTrue(widget.isVisible(), widget.accessibleName())
         self.assertTrue(viewport.rect().contains(bounds), (widget.accessibleName(), bounds, viewport.rect()))
 
-    def test_standalone_home_has_exactly_two_content_sections_and_all_groups(self):
+    def test_standalone_home_has_quick_history_and_personal_sections(self):
         page = self.show(HomePage(), 1080, 1000)
         sections = [page.content.itemAt(index).widget() for index in range(page.content.count())
                     if page.content.itemAt(index).widget() is not None]
-        self.assertEqual(sections, [page.group_section, page.personal_panel])
-        self.assertEqual(set(page.group_cards), {group["id"] for group in TOOL_GROUPS})
-        self.assertEqual(len(page.group_grid.items), 5)
+        self.assertEqual(sections, [page.hero_frame, page.quick_section, page.history_section, page.personal_panel])
+        self.assertEqual(tuple(page.quick_cards), DEFAULT_PINNED_TOOLS)
+        self.assertEqual(len(page.quick_grid.items), 6)
         self.assertTrue(page.personal_panel.isVisible())
         self.assertFalse(hasattr(page, "quick_panel"))
-        for card in page.group_cards.values():
+        for card in page.quick_cards.values():
             self.assertTrue(card.isVisible())
             self.assertGreaterEqual(card.height(), 70)
 
-    def test_small_home_scroll_reaches_all_five_groups_without_horizontal_overflow(self):
+    def test_small_home_scroll_reaches_all_six_shortcuts_without_horizontal_overflow(self):
         page = HomePage()
         page.set_compact(True)
         # This is the client width of a 1024-logical-pixel desktop's one-third
         # outer frame once ordinary Windows side decorations are reserved.
         self.show(page, 325, 480)
-        self.assertEqual(page.group_grid.columns, 1)
-        self.assertEqual(page.group_grid.items, list(page.group_cards.values()))
-        for card in page.group_cards.values():
+        self.assertEqual(page.quick_grid.columns, 2)
+        self.assertEqual(page.quick_grid.items, list(page.quick_cards.values()))
+        for card in page.quick_cards.values():
             page.scroll.ensureWidgetVisible(card)
             self.pump()
             self.assert_in_viewport(page, card)
             self.assertTrue(card.isEnabled())
-            self.assertLessEqual(card.height(), 70)
+            self.assertTrue(card.title_label.isVisible())
+            self.assertTrue(card.description_label.isHidden())
+            self.assertIn(card.description_label.text(), card.toolTip())
         page.scroll.ensureWidgetVisible(page.catalog_button)
         self.pump()
         self.assert_in_viewport(page, page.catalog_button)
         self.assertEqual(page.scroll.horizontalScrollBar().maximum(), 0)
         self.assertLessEqual(page.canvas.width(), page.scroll.viewport().width())
 
-    def test_compact_home_routes_every_group_and_catalog_buttons(self):
+    def test_compact_home_routes_every_shortcut_and_catalog_buttons(self):
         page = HomePage()
         page.set_compact(True)
         self.show(page)
-        groups, catalogs = [], []
-        page.group_requested.connect(groups.append)
+        shortcuts, catalogs = [], []
+        page.quick_tool_requested.connect(shortcuts.append)
         page.catalog_requested.connect(lambda: catalogs.append(True))
-        for key, card in page.group_cards.items():
+        for key, card in page.quick_cards.items():
             page.scroll.ensureWidgetVisible(card)
             self.pump()
             QTest.mouseClick(card, Qt.MouseButton.LeftButton)
         QTest.mouseClick(page.catalog_button, Qt.MouseButton.LeftButton)
-        self.assertEqual(groups, [group["id"] for group in TOOL_GROUPS])
+        self.assertEqual(shortcuts, list(DEFAULT_PINNED_TOOLS))
         self.assertEqual(catalogs, [True])
 
-    def test_home_resizes_without_recreating_personal_area_or_group_cards(self):
+    def test_home_resizes_without_recreating_personal_area_or_quick_cards(self):
         page = self.show(HomePage(), 1080, 1100)
-        original_cards = dict(page.group_cards)
+        original_cards = dict(page.quick_cards)
         original_personal = page.personal_panel
         for _ in range(2):
             page.set_compact(True)
             self.pump()
             page.set_compact(False)
             self.pump()
-        self.assertEqual(page.group_cards, original_cards)
+        self.assertEqual(page.quick_cards, original_cards)
         self.assertIs(page.personal_panel, original_personal)
-        self.assertEqual(page.group_grid.items, list(original_cards.values()))
-        self.assertEqual(page.group_grid.columns, 2)
-        for widget in (page.personal_panel, page.group_section, page.catalog_button):
+        self.assertEqual(page.quick_grid.items, list(original_cards.values()))
+        self.assertEqual(page.quick_grid.columns, 3)
+        for widget in (page.personal_panel, page.quick_section, page.catalog_button):
             self.assertTrue(widget.isVisible())
-        for card in page.group_cards.values():
+        for card in page.quick_cards.values():
             self.assertTrue(card.isVisible())
             self.assertTrue(card.description_label.isVisible())
             self.assertGreaterEqual(card.height(), 70)
@@ -132,7 +135,7 @@ class CompactWorkbenchTests(unittest.TestCase):
         page = ToolCatalogPage()
         page.set_compact(True)
         self.show(page)
-        self.assertEqual(len(page.tool_cards), 27)
+        self.assertEqual(len(page.tool_cards), len(TOOL_ITEMS))
         self.assertEqual(set(page.visible_modes), set(TOOL_ITEMS))
         self.assertEqual(page.tool_grid.columns, 2)
         self.assertEqual(page.filters.columns, 3)

@@ -139,7 +139,7 @@ def test_image_parameters_only_appear_when_backend_uses_them(tmp_path):
 
 def test_text_extraction_limitations_are_visible_in_dialog(tmp_path):
     pdf = dialogs.ConversionOptionsDialog('convert:docx', [str(tmp_path / 'scan.pdf')])
-    assert 'OCR' in pdf.body.findChildren(dialogs.QLabel)[1].text()
+    assert any('离线 OCR' in label.text() and '主界面' in label.text() for label in pdf.body.findChildren(dialogs.QLabel))
     close(pdf)
     ppt = dialogs.ConversionOptionsDialog('convert:docx', [str(tmp_path / 'slides.pptx')])
     assert '提取' in ppt.body.findChildren(dialogs.QLabel)[1].text()

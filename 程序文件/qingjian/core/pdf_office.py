@@ -6,42 +6,15 @@ import io
 import json
 import math
 import os
+import sys
 import tempfile
 import threading
 from pathlib import Path
 
 from .common import (CancelledError, atomic_write, ensure_cancel, expand_inputs,
                      make_result, notify, safe_name, unique_path, write_report_book)
+from .office_specs import PDF_OFFICE_SPECS as TOOL_SPECS
 
-
-def _field(key, title, kind="text", default="", **extra):
-    return dict(key=key, title=title, kind=kind, default=default, **extra)
-
-
-TOOL_SPECS = {
-    "pdf_finish": dict(title="PDF压缩与标记", nav="PDF压缩与标记", group="文档与图片", extensions={".pdf"},
-        description="压缩重复内容、旋转页面，批量添加页码、水印和书签。",
-        note="原件保留；压缩不删除图片、不降低清晰度，体积不保证减小。页码和水印为叠加标记，不用于脱敏。含数字签名的PDF不生成修改副本；加密PDF需正确密码，输出副本不加密。",
-        fields=[_field("compress", "无损压缩", "bool", True),
-                _field("rotation", "顺时针旋转", "choice", 0, choices=[("不旋转", 0), ("90°", 90), ("180°", 180), ("270°", 270)]),
-                _field("pages", "旋转页码", default="", placeholder="留空全部；例如 1-3,5"),
-                _field("add_page_numbers", "添加页脚页码", "bool", False),
-                _field("page_number_start", "页码起始值", "int", 1, minimum=1, maximum=1000000),
-                _field("watermark", "水印文字", default="", placeholder="留空不加，例如：内部资料"),
-                _field("watermark_opacity", "水印不透明度", "float", 0.15, minimum=0.01, maximum=1, decimals=2),
-                _field("bookmarks", "新增书签", "rules", [], columns=[("title", "书签名称"), ("page", "PDF实际页序号")]),
-                _field("password", "PDF打开密码", "password", ""), _field("recursive", "包含子文件夹", "bool", True)]),
-    "submission_bind": dict(title="报送材料装订", nav="报送材料装订", group="文档自动化",
-        extensions={".pdf", ".docx", ".xlsx", ".pptx", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"},
-        description="按文件队列汇编材料，生成封面、目录、书签、连续页码和来源清单。",
-        note="文件清单的上下顺序决定装订顺序；Office先由本地引擎转PDF。正文保留原纸型，图片按A4适配，多页TIFF逐页加入；不识别图片文字。任一材料失败时不发布缺页汇编。双面装订可补空白页，目录页码按整册实际页序计算。",
-        fields=[_field("book_title", "材料册标题", default="报送材料汇编"),
-                _field("subtitle", "副标题或报送单位", default=""),
-                _field("cover", "生成封面", "bool", True), _field("contents", "生成目录", "bool", True),
-                _field("add_page_numbers", "添加连续页码", "bool", True),
-                _field("duplex_blank", "双面装订：每份材料从正面开始", "bool", False),
-                _field("password", "PDF打开密码", "password", ""), _field("recursive", "包含子文件夹", "bool", False)]),
-}
 
 GUIDES = {
     "pdf_finish": dict(intro="为报送PDF统一方向和页码，或添加内部流转水印及导航书签。",
@@ -77,10 +50,15 @@ def _font():
         from reportlab.pdfbase import pdfmetrics
         from reportlab.pdfbase.ttfonts import TTFont
         fonts = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
-        for filename in ("msyh.ttc", "simsun.ttc", "simhei.ttf"):
+        candidates = [fonts / filename for filename in ("msyh.ttc", "simsun.ttc", "simhei.ttf")]
+        if sys.platform == "darwin":
+            candidates = [Path("/System/Library/Fonts/STHeiti Light.ttc"),
+                          Path("/System/Library/Fonts/Supplemental/Songti.ttc"),
+                          Path("/Library/Fonts/Arial Unicode.ttf")]
+        for candidate in candidates:
             try:
-                if (fonts / filename).is_file():
-                    pdfmetrics.registerFont(TTFont("QingjianOfficeCJK", str(fonts / filename), subfontIndex=0))
+                if candidate.is_file():
+                    pdfmetrics.registerFont(TTFont("QingjianOfficeCJK", str(candidate), subfontIndex=0))
                     _FONT = "QingjianOfficeCJK"
                     return _FONT
             except Exception:

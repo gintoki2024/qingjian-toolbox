@@ -6,7 +6,7 @@ from PySide6.QtTest import QSignalSpy
 import pytest
 
 from qingjian.app import MODES, Window
-from qingjian.workbench import TOOL_GROUPS
+from qingjian.profile import DEFAULT_PINNED_TOOLS
 
 
 def pump():
@@ -32,7 +32,7 @@ def bounds(widget, ancestor):
     return QRect(widget.mapTo(ancestor, QPoint()), widget.size())
 
 
-def test_home_has_two_sections_all_reachable_groups_and_highlighted_notebook(window):
+def test_home_has_reachable_pins_and_highlighted_notebook(window):
     assert window._layout_compact
     assert not window.sidebar.isVisible()
     assert window.compact_toolbar.isVisible()
@@ -43,10 +43,11 @@ def test_home_has_two_sections_all_reachable_groups_and_highlighted_notebook(win
     assert requested.count() == 1
     viewport = window.home_page.scroll.viewport()
     assert window.home_page.personal_panel.isVisible()
-    assert window.home_page.group_section.isVisible()
+    assert window.home_page.quick_section.isVisible()
     assert not hasattr(window.home_page, "quick_panel")
-    assert set(window.home_page.group_cards) == {group["id"] for group in TOOL_GROUPS}
-    for card in window.home_page.group_cards.values():
+    assert tuple(window.home_page.quick_cards) == DEFAULT_PINNED_TOOLS
+    assert window.home_page.history_section.isVisible()
+    for card in window.home_page.quick_cards.values():
         window.home_page.scroll.ensureWidgetVisible(card)
         pump()
         assert card.isVisible()

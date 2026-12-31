@@ -9,7 +9,7 @@ import re
 import tempfile
 import uuid
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from .catalog import EXTRA_ORDER
 from .tools import scrub_secrets
@@ -19,6 +19,30 @@ HISTORY_MODES = PRESET_MODES | {"undo_rename"}
 HISTORY_STATUSES = frozenset({"完成", "部分完成", "失败", "已停止"})
 MAX_PRESETS, MAX_HISTORY = 20, 30
 MAX_FILE_SIZE = 5 * 1024 * 1024
+DEFAULT_PINNED_TOOLS = ("official", "convert", "pdf_pages", "excel_compare", "redact", "image_pack")
+MAX_PINNED_TOOLS = 6
+_PINNABLE = PRESET_MODES | {"official", "materials", "redact", "compare", "template"}
+
+
+def normalized_pins(items):
+    """Preserve valid tools in display order, even after a catalog change."""
+    result = []
+    if isinstance(items, (list, tuple)):
+        for key in items:
+            if isinstance(key, str) and key in _PINNABLE and key not in result:
+                result.append(key)
+                if len(result) == MAX_PINNED_TOOLS:
+                    break
+    return result or list(DEFAULT_PINNED_TOOLS)
+
+
+def display_safe_folder(path: str) -> str:
+    """Format Windows, UNC and POSIX paths without displaying their roots."""
+    if not path:
+        return ""
+    folder = PureWindowsPath(path)
+    parts = folder.parts[1:] if folder.anchor else folder.parts
+    return "…\\" + "\\".join(parts[-2:]) if parts else "…"
 
 _TRANSIENT_KEYS = frozenset({
     "privateplan", "plan", "sources", "source", "sourcepath", "sourcepaths",
@@ -153,6 +177,8 @@ class ProfileStore:
         self.path = Path(path) if path is not None else None
         self.last_error = ""
         self._presets, self._history = [], []
+        self._pinned_tools = list(DEFAULT_PINNED_TOOLS)
+        self.show_home_history = True
         if self.path is not None:
             self._load()
 
@@ -163,6 +189,21 @@ class ProfileStore:
     @property
     def history(self):
         return copy.deepcopy(self._history)
+
+    @property
+    def pinned_tools(self):
+        return self._pinned_tools.copy()
+
+    def set_pinned_tools(self, items):
+        self._pinned_tools = normalized_pins(items)
+        self._save()
+
+    def reset_pinned_tools(self):
+        self.set_pinned_tools(DEFAULT_PINNED_TOOLS)
+
+    def set_show_home_history(self, visible):
+        self.show_home_history = bool(visible)
+        self._save()
 
     def _load(self):
         try:
@@ -178,6 +219,8 @@ class ProfileStore:
             if not isinstance(data.get("presets", []), list) or not isinstance(data.get("history", []), list):
                 raise ValueError("本地方案文件结构无效。")
             skipped, seen = False, set()
+            self._pinned_tools = normalized_pins(data.get("pinned_tools"))
+            self.show_home_history = data.get("show_home_history") is not False
             for item in data.get("presets", [])[:1000]:
                 try:
                     value = self._read_preset(item)
@@ -244,7 +287,8 @@ class ProfileStore:
         staged = None
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            data = {"schema_version": 1, "presets": self._presets, "history": self._history}
+            data = {"schema_version": 1, "presets": self._presets, "history": self._history,
+                    "pinned_tools": self._pinned_tools, "show_home_history": self.show_home_history}
             encoded = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
             if len(encoded) > MAX_FILE_SIZE:
                 raise ValueError("本地方案与任务记录过大，暂未保存到磁盘。")
@@ -255,6 +299,8 @@ class ProfileStore:
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(staged, self.path)
+            from .core.secure_store import restrict_private_file
+            restrict_private_file(self.path)
         except (OSError, ValueError) as exc:
             self.last_error = "本地记录保存失败，当前会话仍可使用：" + str(exc)
         finally:

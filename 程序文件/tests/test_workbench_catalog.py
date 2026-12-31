@@ -7,6 +7,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QDialog
 
 from qingjian.catalog import EXTRA_ORDER, OFFICE_SPECS
+from qingjian.profile import DEFAULT_PINNED_TOOLS
 from qingjian.workbench import (
     HomePage, SCENES, SourceActionDialog, TOOL_GROUPS, TOOL_ITEMS,
     ToolCatalogPage, recommend_actions,
@@ -95,25 +96,26 @@ def test_image_and_url_choices_do_not_offer_unsupported_word_tools():
     assert _ids(recommend_actions(["a.pdf", "b.jpg"])) == {"submission_bind"}
 
 
-def test_home_group_buttons_emit_each_category_without_legacy_shortcuts(desktop_application):
+def test_home_pins_emit_each_tool_without_legacy_shortcuts(desktop_application):
     page = HomePage()
     seen = []
-    page.group_requested.connect(seen.append)
-    for key, card in page.group_cards.items():
+    page.quick_tool_requested.connect(seen.append)
+    for key, card in page.quick_cards.items():
         card.click()
         assert seen[-1] == key
-    assert seen == [group["id"] for group in TOOL_GROUPS]
+    assert seen == list(DEFAULT_PINNED_TOOLS)
     assert not hasattr(page, "quick_panel")
     assert not hasattr(page, "source_bar")
     assert not hasattr(page, "scene_cards")
     assert page.personal_panel.parent() is page.canvas
-    assert page.group_section.parent() is page.canvas
+    assert page.quick_section.parent() is page.canvas
     page.close()
     page.deleteLater()
 
 
 def test_home_notebook_and_catalog_buttons_only_emit_requests(desktop_application, tmp_path):
-    page = HomePage()
+    page = HomePage(settings_path=tmp_path / "home-settings.json")
+    page.personal_panel.collapse_button.click()
     page.resize(850, 680)
     page.show()
     _pump(desktop_application)
@@ -155,14 +157,16 @@ def test_catalog_search_category_and_button_route(desktop_application):
     page.deleteLater()
 
 
-@pytest.mark.parametrize("size,home_columns,catalog_columns", [((1000, 680), 2, 3), ((720, 680), 1, 2), ((460, 680), 1, 1)])
+@pytest.mark.parametrize("size,home_columns,catalog_columns", [((1000, 680), 3, 3), ((720, 680), 3, 2), ((460, 680), 2, 1)])
 def test_pages_reflow_without_horizontal_overflow(desktop_application, size, home_columns, catalog_columns):
     for kind in (HomePage, ToolCatalogPage):
         page = kind()
+        if kind is HomePage:
+            page.set_compact(size[0] < 600)
         page.resize(*size)
         page.show()
         _pump(desktop_application)
-        grid = page.group_grid if kind is HomePage else page.tool_grid
+        grid = page.quick_grid if kind is HomePage else page.tool_grid
         assert grid.columns == (home_columns if kind is HomePage else catalog_columns)
         assert page.scroll.horizontalScrollBar().maximum() == 0
         assert page.canvas.width() <= page.scroll.viewport().width()

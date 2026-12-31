@@ -12,7 +12,7 @@ from xml.etree import ElementTree
 from PySide6.QtCore import QThread, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QColorDialog, QComboBox, QDialog,
+    QAbstractItemView, QApplication, QCheckBox, QColorDialog, QComboBox, QDialog,
     QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QListWidget,
     QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
     QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
@@ -135,9 +135,14 @@ class _PreviewWorker(QThread):
                 if self.isInterruptionRequested():
                     return
                 root = ElementTree.fromstring(data)
-                names = [element.get('name', '') for element in root.iter()
-                         if element.tag.rsplit('}', 1)[-1] == 'sheet'][:10000]
-                result = {'sheet_names': names, 'note': f'已读取 {len(names)} 张工作表名称；未读取表格正文。'}
+                sheets = [element for element in root.iter()
+                          if element.tag.rsplit('}', 1)[-1] == 'sheet']
+                if len(sheets) > 10000:
+                    raise ValueError('工作表超过一万张，无法在此预览。')
+                names = [sheet.get('name', '') for sheet in sheets]
+                hidden = [sheet.get('name', '') for sheet in sheets if sheet.get('state', 'visible') != 'visible']
+                result = {'sheet_names': names, 'hidden_sheets': hidden,
+                          'note': f'预览文件共 {len(names)} 张工作表，其中隐藏工作表 {len(hidden)} 张；未读取表格正文。'}
             elif source.suffix.lower() in {'.csv', '.tsv'}:
                 with source.open('rb') as handle:
                     data = self._read(handle, _MAX_PREVIEW_BYTES + 1)
@@ -200,6 +205,7 @@ class ConversionOptionsDialog(_ConversionDialog):
         self._preview_error = ''
         self._fields = {}
         self._sheet_names = []
+        self._hidden_sheets = set()
         self._key = self.action_id.removeprefix('convert:')
         kinds = {Path(source).suffix.lower() for source in self.sources}
         self.content.addWidget(_label(f'本次 {len(self.sources)} 个文件 · ' + '、'.join(sorted(kinds))))
@@ -241,7 +247,15 @@ class ConversionOptionsDialog(_ConversionDialog):
                 explanation = '将原图片装入文档或幻灯片；图片内的文字仍为图片内容，不会变成可编辑文字。多图合并可在下方调整顺序。'
             self.content.addWidget(_label(explanation))
         elif '.pdf' in kinds and self._key == 'docx':
-            self.content.addWidget(_label('适用于含可提取文字的 PDF。扫描件不会进行 OCR，也不保证还原复杂排版；转换后请复核。'))
+            self.pdf_mode_combo = _combo([
+                ('保留原格式 · 可编辑还原', 'preserve'),
+                ('可编辑文本 · 重新排版', 'text'),
+                ('直接转为公文布局（GB/T 9704）', 'official'),
+                ('保留页面外观 · 整页图片', 'appearance'),
+            ], self.defaults.get('pdf_mode', 'preserve'))
+            self._fields['pdf_mode'] = self.pdf_mode_combo
+            form.addRow('PDF 转 Word 方式', self.pdf_mode_combo)
+            self.content.addWidget(_label('含文字的 PDF 可尝试还原原格式或转为公文布局，复杂版式请转换后复核。扫描件可选整页图片，或到主界面的 PDF 转 Word 功能开启离线 OCR。'))
         elif kinds & {'.ppt', '.pptx', '.odp'} and self._key in {'docx', 'txt'}:
             self.content.addWidget(_label('此操作提取幻灯片中的文字，无法将动画、图表和整套幻灯片版式还原到 Word 或文本中。'))
         if '.pdf' in kinds and self._key in {'png', 'jpg', 'jpeg'}:
@@ -271,6 +285,9 @@ class ConversionOptionsDialog(_ConversionDialog):
             self.sheet_combo = QComboBox()
             self.sheet_combo.setEnabled(False)
             self.sheet_mode_combo.currentIndexChanged.connect(self._sheet_mode_changed)
+            self.include_hidden_sheets = QCheckBox('包含隐藏工作表（默认不导出）')
+            self.include_hidden_sheets.toggled.connect(self._refresh_sheet_list)
+            form.addRow(self.include_hidden_sheets)
             form.addRow('工作表范围', self.sheet_mode_combo)
             form.addRow('工作表', self.sheet_combo)
             self._fields['sheet_mode'] = self.sheet_mode_combo
@@ -367,8 +384,20 @@ class ConversionOptionsDialog(_ConversionDialog):
             return [self.order_list.item(index).data(Qt.ItemDataRole.UserRole) for index in range(self.order_list.count())]
         return list(self.sources)
 
+    def _refresh_sheet_list(self):
+        wanted = self.sheet_combo.currentData() or self.defaults.get('sheet')
+        self.sheet_combo.clear()
+        for name in self._sheet_names:
+            hidden = name in self._hidden_sheets
+            if not hidden or self.include_hidden_sheets.isChecked():
+                self.sheet_combo.addItem(name + ('（隐藏）' if hidden else ''), name)
+        index = self.sheet_combo.findData(wanted)
+        if index >= 0:
+            self.sheet_combo.setCurrentIndex(index)
+        self._sheet_mode_changed()
+
     def _sheet_mode_changed(self):
-        self.sheet_combo.setEnabled(self.sheet_mode_combo.currentData() == 'selected' and bool(self._sheet_names))
+        self.sheet_combo.setEnabled(self.sheet_mode_combo.currentData() == 'selected' and self.sheet_combo.count() > 0)
         if hasattr(self, 'validation_note'):
             self.validation_note.hide()
 
@@ -381,8 +410,11 @@ class ConversionOptionsDialog(_ConversionDialog):
                 result[key] = widget.value()
             else:
                 result[key] = widget.currentData()
+        # Preserve the legacy options shape for a single confirmed visible-only workbook.
+        if hasattr(self, 'include_hidden_sheets') and self.include_hidden_sheets.isEnabled():
+            result['include_hidden_sheets'] = self.include_hidden_sheets.isChecked()
         if result.get('sheet_mode') == 'selected':
-            sheet = self.sheet_combo.currentText()
+            sheet = self.sheet_combo.currentData()
             if sheet and sheet in self._sheet_names:
                 result['sheet'] = sheet
         return result
@@ -394,7 +426,7 @@ class ConversionOptionsDialog(_ConversionDialog):
 
     def accept(self):
         if hasattr(self, 'sheet_mode_combo') and self.sheet_mode_combo.currentData() == 'selected':
-            sheet = self.sheet_combo.currentText()
+            sheet = self.sheet_combo.currentData()
             if not sheet or sheet not in self._sheet_names:
                 if self._preview_pending:
                     message = '正在读取工作表，请等待后选择一张工作表，或改为“每张工作表分别导出”。'
@@ -452,11 +484,9 @@ class ConversionOptionsDialog(_ConversionDialog):
         self.preview_table.setColumnCount(0)
         if 'sheet_names' in result:
             self._sheet_names = result['sheet_names']
-            self.sheet_combo.clear()
-            self.sheet_combo.addItems(self._sheet_names)
-            wanted = self.defaults.get('sheet')
-            if wanted in self._sheet_names:
-                self.sheet_combo.setCurrentText(wanted)
+            self._hidden_sheets = set(result.get('hidden_sheets', ()))
+            self.include_hidden_sheets.setEnabled(len(self.sources) > 1 or bool(self._hidden_sheets))
+            self._refresh_sheet_list()
             if len(self.sources) == 1 and self._sheet_names:
                 self.sheet_mode_combo.setEnabled(True)
             self._sheet_mode_changed()

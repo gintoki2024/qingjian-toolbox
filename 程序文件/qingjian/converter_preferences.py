@@ -33,7 +33,7 @@ def source_family(sources):
 
 
 OPTION_KEYS = frozenset({'quality', 'max_edge', 'jpeg_background', 'dpi', 'sheet_mode',
-                         'encoding', 'delimiter', 'input_encoding', 'input_delimiter'})
+                         'encoding', 'delimiter', 'input_encoding', 'input_delimiter', 'pdf_mode'})
 
 
 class ConversionPreferences:

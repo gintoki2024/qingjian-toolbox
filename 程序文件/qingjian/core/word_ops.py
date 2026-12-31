@@ -6,6 +6,8 @@ a certification that a document contains no personal or confidential data.
 
 from __future__ import annotations
 
+from ..platform_support import default_document_font
+
 import errno
 import os
 import posixpath
@@ -133,10 +135,13 @@ def _rules(options: dict) -> tuple[list[_Rule], bool]:
         _check_xml_text(replacement)
         regex = _boolean(item, "regex")
         try:
-            pattern = re.compile(find if regex else re.escape(find))
             if regex:
+                from .common import validate_safe_regex
+                pattern = validate_safe_regex(find)
                 pattern.sub(replacement, "")  # Validate group references up front.
-        except re.error as exc:
+            else:
+                pattern = re.compile(re.escape(find))
+        except (re.error, ValueError) as exc:
             raise ValueError(f"正则表达式或替换分组无效：{exc}") from exc
         rules.append(_Rule(pattern, replacement, regex))
 
@@ -187,10 +192,11 @@ def _rules(options: dict) -> tuple[list[_Rule], bool]:
 
 
 def _xml(data: bytes, name: str):
-    if b"<!DOCTYPE" in data.upper():
-        raise ValueError("DOCX 含有不受支持的 XML DTD，已停止处理。")
+    from .common import safe_xml_fromstring
     try:
-        return ET.fromstring(data)
+        return safe_xml_fromstring(data)
+    except ValueError:
+        raise
     except ET.ParseError as exc:
         raise ValueError(f"DOCX 内的 XML 文件损坏：{name}") from exc
 
@@ -698,7 +704,7 @@ def process_word(source: Path, target: Path, options: dict) -> dict:
     delete_terms = _string_list(options, "delete_paragraphs")
     for term in delete_terms:
         _check_xml_text(term)
-    font = options.get("font_name", "宋体")
+    font = options.get("font_name", default_document_font("宋体"))
     if not isinstance(font, str) or not font.strip():
         raise ValueError("字体名称不能为空。")
     try:
